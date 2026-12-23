@@ -12,6 +12,7 @@ from sqlalchemy import (
     Index,
     Integer,
     JSON,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -23,6 +24,65 @@ from app.core.database import Base
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+class Tenant(Base):
+    __tablename__ = "tenants"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    slug: Mapped[str] = mapped_column(String(100), unique=True, nullable=False, index=True)
+    country: Mapped[str] = mapped_column(String(80), default="")
+    state_region: Mapped[str] = mapped_column(String(120), default="")
+    city: Mapped[str] = mapped_column(String(120), default="")
+    currency: Mapped[str] = mapped_column(String(10), default="UNKNOWN")
+    currency_confirmed: Mapped[bool] = mapped_column(Boolean, default=False)
+    timezone_name: Mapped[str] = mapped_column(String(64), default="UTC")
+    retail_category: Mapped[str] = mapped_column(String(64), default="general")
+    has_stock_data: Mapped[bool] = mapped_column(Boolean, default=False)
+    has_footfall_data: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+    branches: Mapped[list["Branch"]] = relationship(back_populates="tenant", cascade="all, delete-orphan")
+    users: Mapped[list["User"]] = relationship(back_populates="tenant")
+
+
+class Branch(Base):
+    __tablename__ = "branches"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), nullable=False, index=True)
+    branch_code: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    country: Mapped[str] = mapped_column(String(80), default="")
+    state_region: Mapped[str] = mapped_column(String(120), default="")
+    city: Mapped[str] = mapped_column(String(120), default="")
+    timezone_name: Mapped[str] = mapped_column(String(64), default="")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    tenant: Mapped["Tenant"] = relationship(back_populates="branches")
+
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "branch_code", name="uq_branch_tenant_code"),
+    )
+
+
+class TenantInvite(Base):
+    __tablename__ = "tenant_invites"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), nullable=False, index=True)
+    branch_id: Mapped[Optional[int]] = mapped_column(ForeignKey("branches.id"), nullable=True)
+    email: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    role_name: Mapped[str] = mapped_column(String(32), nullable=False)
+    invite_token: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, index=True)
+    invited_by_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id"), nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    accepted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class Role(Base):
@@ -39,6 +99,8 @@ class User(Base):
     __tablename__ = "users"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), nullable=False, default=1, index=True)
+    default_branch_id: Mapped[Optional[int]] = mapped_column(ForeignKey("branches.id"), nullable=True, index=True)
     email: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)
     full_name: Mapped[str] = mapped_column(String(120), nullable=False)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -48,17 +110,22 @@ class User(Base):
     last_login_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     role: Mapped["Role"] = relationship(back_populates="users")
+    tenant: Mapped["Tenant"] = relationship(back_populates="users")
 
 
 class RetailerSettings(Base):
     __tablename__ = "retailer_settings"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), unique=True, nullable=False, default=1, index=True)
     business_name: Mapped[str] = mapped_column(String(160), default="My Retail Store")
-    country: Mapped[str] = mapped_column(String(80), default="United Kingdom")
+    country: Mapped[str] = mapped_column(String(80), default="")
     region: Mapped[str] = mapped_column(String(120), default="")
-    currency: Mapped[str] = mapped_column(String(10), default="GBP")
+    city: Mapped[str] = mapped_column(String(120), default="")
+    currency: Mapped[str] = mapped_column(String(10), default="UNKNOWN")
+    currency_confirmed: Mapped[bool] = mapped_column(Boolean, default=False)
     timezone_name: Mapped[str] = mapped_column(String(64), default="UTC")
+    retail_category: Mapped[str] = mapped_column(String(64), default="general")
     has_stock_data: Mapped[bool] = mapped_column(Boolean, default=False)
     has_footfall_data: Mapped[bool] = mapped_column(Boolean, default=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
@@ -68,18 +135,24 @@ class Category(Base):
     __tablename__ = "categories"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
-    name: Mapped[str] = mapped_column(String(120), unique=True, nullable=False, index=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), nullable=False, default=1, index=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False, index=True)
     description: Mapped[str] = mapped_column(String(255), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     products: Mapped[list["Product"]] = relationship(back_populates="category")
+
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "name", name="uq_category_tenant_name"),
+    )
 
 
 class Product(Base):
     __tablename__ = "products"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
-    sku_id: Mapped[str] = mapped_column(String(100), unique=True, nullable=False, index=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), nullable=False, default=1, index=True)
+    sku_id: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
     product_name: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     category_id: Mapped[Optional[int]] = mapped_column(ForeignKey("categories.id"), nullable=True, index=True)
     default_unit_price: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
@@ -89,11 +162,17 @@ class Product(Base):
 
     category: Mapped[Optional["Category"]] = relationship(back_populates="products")
 
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "sku_id", name="uq_product_tenant_sku"),
+    )
+
 
 class UploadedFile(Base):
     __tablename__ = "uploaded_files"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), nullable=False, default=1, index=True)
+    branch_id: Mapped[Optional[int]] = mapped_column(ForeignKey("branches.id"), nullable=True, index=True)
     original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
     stored_path: Mapped[str] = mapped_column(String(512), nullable=False)
     file_type: Mapped[str] = mapped_column(String(16), nullable=False)  # csv, xlsx, xls
@@ -104,6 +183,9 @@ class UploadedFile(Base):
     status: Mapped[str] = mapped_column(String(32), default="inspected", index=True)
     # statuses: inspected, cleaned, awaiting_approval, approved, rejected, superseded
     is_demo: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    detected_currency: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
+    currency_code: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
+    currency_confirmed: Mapped[bool] = mapped_column(Boolean, default=False)
     uploaded_by_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id"), nullable=True)
     proposed_mapping: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     confirmed_mapping: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
@@ -118,24 +200,56 @@ class UploadedFile(Base):
     cleaning_logs: Mapped[list["CleaningLog"]] = relationship(
         back_populates="uploaded_file", cascade="all, delete-orphan"
     )
+    blobs: Mapped[list["UploadedFileBlob"]] = relationship(
+        back_populates="uploaded_file", cascade="all, delete-orphan"
+    )
+
+
+class UploadedFileBlob(Base):
+    """Gzip-compressed file persistence in PostgreSQL/SQLite so uploads survive ephemeral container restarts."""
+    __tablename__ = "uploaded_file_blobs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    uploaded_file_id: Mapped[int] = mapped_column(
+        ForeignKey("uploaded_files.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    blob_kind: Mapped[str] = mapped_column(String(24), nullable=False)  # raw, staged, rejected
+    filename: Mapped[str] = mapped_column(String(255), default="")
+    compressed_bytes: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    uploaded_file: Mapped["UploadedFile"] = relationship(back_populates="blobs")
+
+    __table_args__ = (
+        UniqueConstraint("uploaded_file_id", "blob_kind", name="uq_file_blob_kind"),
+    )
 
 
 class DatasetVersion(Base):
     __tablename__ = "dataset_versions"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
-    version_number: Mapped[int] = mapped_column(Integer, unique=True, nullable=False, index=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), nullable=False, default=1, index=True)
+    branch_id: Mapped[Optional[int]] = mapped_column(ForeignKey("branches.id"), nullable=True, index=True)
+    version_number: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
     uploaded_file_id: Mapped[Optional[int]] = mapped_column(ForeignKey("uploaded_files.id"), nullable=True)
     import_mode: Mapped[str] = mapped_column(String(24), default="append")  # append, replace, demo
     row_count: Mapped[int] = mapped_column(Integer, default=0)
     date_start: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     date_end: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     has_timestamps: Mapped[bool] = mapped_column(Boolean, default=False)
+    currency_code: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
+    currency_confirmed: Mapped[bool] = mapped_column(Boolean, default=False)
     is_demo: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
     approved_by_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id"), nullable=True)
     approved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     notes: Mapped[str] = mapped_column(Text, default="")
+
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "version_number", name="uq_dataset_tenant_version"),
+    )
 
 
 class DataQualityReport(Base):
@@ -185,6 +299,8 @@ class SalesTransaction(Base):
     __tablename__ = "sales_transactions"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), nullable=False, default=1, index=True)
+    branch_id: Mapped[Optional[int]] = mapped_column(ForeignKey("branches.id"), nullable=True, index=True)
     dataset_version_id: Mapped[int] = mapped_column(ForeignKey("dataset_versions.id"), nullable=False, index=True)
     transaction_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True, index=True)
     transaction_datetime: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
@@ -205,6 +321,8 @@ class SalesTransaction(Base):
     __table_args__ = (
         Index("ix_sales_date_sku", "transaction_date", "sku_id"),
         Index("ix_sales_date_cat", "transaction_date", "category"),
+        Index("ix_sales_tenant_date_sku", "tenant_id", "transaction_date", "sku_id"),
+        Index("ix_sales_tenant_date_cat", "tenant_id", "transaction_date", "category"),
     )
 
 
@@ -212,6 +330,8 @@ class PurchaseTransaction(Base):
     __tablename__ = "purchase_transactions"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), nullable=False, default=1, index=True)
+    branch_id: Mapped[Optional[int]] = mapped_column(ForeignKey("branches.id"), nullable=True, index=True)
     uploaded_file_id: Mapped[Optional[int]] = mapped_column(ForeignKey("uploaded_files.id"), nullable=True, index=True)
     purchase_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
     supplier_invoice: Mapped[Optional[str]] = mapped_column(String(100), nullable=True, index=True)
@@ -229,6 +349,8 @@ class Promotion(Base):
     __tablename__ = "promotions"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), nullable=False, default=1, index=True)
+    branch_id: Mapped[Optional[int]] = mapped_column(ForeignKey("branches.id"), nullable=True, index=True)
     name: Mapped[str] = mapped_column(String(160), nullable=False)
     start_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
     end_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
@@ -243,6 +365,8 @@ class CalendarEvent(Base):
     __tablename__ = "calendar_events"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), nullable=False, default=1, index=True)
+    branch_id: Mapped[Optional[int]] = mapped_column(ForeignKey("branches.id"), nullable=True, index=True)
     event_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
     end_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     title: Mapped[str] = mapped_column(String(160), nullable=False)
@@ -256,10 +380,30 @@ class CalendarEvent(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class PublicCalendarEvent(Base):
+    """Shared international/regional public holidays, festivals, and seasonal shopping events."""
+    __tablename__ = "public_calendar_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    country_code: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    region_code: Mapped[str] = mapped_column(String(64), default="", index=True)
+    city: Mapped[str] = mapped_column(String(120), default="")
+    event_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    end_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    title: Mapped[str] = mapped_column(String(160), nullable=False)
+    event_type: Mapped[str] = mapped_column(String(32), default="public_holiday", index=True)
+    source_name: Mapped[str] = mapped_column(String(120), default="")
+    source_updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    is_variable_date: Mapped[bool] = mapped_column(Boolean, default=False)
+    notes: Mapped[str] = mapped_column(Text, default="")
+
+
 class ModelVersion(Base):
     __tablename__ = "model_versions"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), nullable=False, default=1, index=True)
+    branch_id: Mapped[Optional[int]] = mapped_column(ForeignKey("branches.id"), nullable=True, index=True)
     model_name: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     version_tag: Mapped[str] = mapped_column(String(64), nullable=False)
     scope_type: Mapped[str] = mapped_column(String(32), default="aggregate", index=True)
@@ -301,6 +445,8 @@ class ForecastResult(Base):
     __tablename__ = "forecast_results"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), nullable=False, default=1, index=True)
+    branch_id: Mapped[Optional[int]] = mapped_column(ForeignKey("branches.id"), nullable=True, index=True)
     model_version_id: Mapped[int] = mapped_column(
         ForeignKey("model_versions.id", ondelete="CASCADE"), nullable=False, index=True
     )
@@ -333,6 +479,8 @@ class EmployeeShift(Base):
     __tablename__ = "employee_shifts"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), nullable=False, default=1, index=True)
+    branch_id: Mapped[Optional[int]] = mapped_column(ForeignKey("branches.id"), nullable=True, index=True)
     employee_name: Mapped[str] = mapped_column(String(120), nullable=False, index=True)
     role_title: Mapped[str] = mapped_column(String(80), default="Sales Associate")
     shift_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
@@ -349,6 +497,7 @@ class AuditLog(Base):
     __tablename__ = "audit_logs"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    tenant_id: Mapped[Optional[int]] = mapped_column(ForeignKey("tenants.id"), nullable=True, default=1, index=True)
     user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id"), nullable=True, index=True)
     user_email: Mapped[str] = mapped_column(String(255), default="system")
     action: Mapped[str] = mapped_column(String(80), nullable=False, index=True)

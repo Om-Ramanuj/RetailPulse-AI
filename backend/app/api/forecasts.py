@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.deps import ROLE_OWNER, get_current_user, log_audit, require_roles
 from app.models.entities import ForecastResult, ModelVersion, User
+from app.services.analytics import _resolve_tenant_currency
 from app.services.forecasting import train_and_generate_forecasts
 from app.services.reliability import run_reliability_checks
 
@@ -20,17 +21,23 @@ router = APIRouter(prefix="/forecasts", tags=["Forecasting Engine"])
 @router.post("/train")
 def train_models(
     max_skus: int = Query(default=20, ge=5, le=100),
+    branch_id: Optional[int] = Query(default=None),
     owner: User = Depends(require_roles([ROLE_OWNER])),
     db: Session = Depends(get_db),
 ):
     try:
-        summary = train_and_generate_forecasts(db, max_skus=max_skus)
+        summary = train_and_generate_forecasts(
+            db,
+            max_skus=max_skus,
+            tenant_id=owner.tenant_id,
+            branch_id=branch_id,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Forecast training failed: {exc}")
 
-    log_audit(db, owner, "train_forecast_models", "model_version", "batch", summary)
+    log_audit(db, owner, "train_forecast_models", "model_version", "batch", summary, tenant_id=owner.tenant_id)
     return summary
 
 
@@ -38,10 +45,10 @@ def train_models(
 def list_models(
     horizon: Optional[str] = Query(default=None),
     active_only: bool = Query(default=True),
-    _user: User = Depends(get_current_user),
+    user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    q = db.query(ModelVersion)
+    q = db.query(ModelVersion).filter(ModelVersion.tenant_id == user.tenant_id)
     if active_only:
         q = q.filter(ModelVersion.is_active == True)  # noqa: E712
     if horizon:
@@ -74,10 +81,13 @@ def get_forecast_results(
     horizon: str = Query(default="daily", pattern="^(hourly|daily|weekly|monthly|yearly)$"),
     sku_id: Optional[str] = Query(default=None),
     category: Optional[str] = Query(default=None),
-    _user: User = Depends(get_current_user),
+    user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    q = db.query(ForecastResult).filter(ForecastResult.horizon == horizon)
+    q = db.query(ForecastResult).filter(
+        ForecastResult.tenant_id == user.tenant_id,
+        ForecastResult.horizon == horizon,
+    )
     if sku_id:
         q = q.filter(ForecastResult.scope_type == "sku", ForecastResult.sku_id == sku_id)
     elif category and category != "ALL":
@@ -90,7 +100,11 @@ def get_forecast_results(
     sku_opts = [
         r[0]
         for r in db.query(ForecastResult.sku_id)
-        .filter(ForecastResult.scope_type == "sku", ForecastResult.sku_id.isnot(None))
+        .filter(
+            ForecastResult.tenant_id == user.tenant_id,
+            ForecastResult.scope_type == "sku",
+            ForecastResult.sku_id.isnot(None),
+        )
         .distinct()
         .order_by(ForecastResult.sku_id.asc())
         .all()
@@ -98,14 +112,22 @@ def get_forecast_results(
     cat_opts = [
         r[0]
         for r in db.query(ForecastResult.category)
-        .filter(ForecastResult.scope_type == "category", ForecastResult.category.isnot(None))
+        .filter(
+            ForecastResult.tenant_id == user.tenant_id,
+            ForecastResult.scope_type == "category",
+            ForecastResult.category.isnot(None),
+        )
         .distinct()
         .order_by(ForecastResult.category.asc())
         .all()
     ]
 
+    cur_info = _resolve_tenant_currency(db, user.tenant_id)
     return {
         "horizon": horizon,
+        "currency": cur_info["currency"],
+        "currency_confirmed": cur_info["currency_confirmed"],
+        "currency_warning": cur_info["currency_warning"],
         "available": len(rows) > 0,
         "available_skus": sku_opts,
         "available_categories": cat_opts,
@@ -134,21 +156,21 @@ def get_forecast_results(
 
 @router.get("/reliability")
 def get_reliability_report(
-    _user: User = Depends(get_current_user),
+    user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    return run_reliability_checks(db)
+    return run_reliability_checks(db, tenant_id=user.tenant_id)
 
 
 @router.get("/export")
 def export_forecasts_csv(
     horizon: str = Query(default="daily", pattern="^(hourly|daily|weekly|monthly|yearly)$"),
-    _user: User = Depends(get_current_user),
+    user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     rows = (
         db.query(ForecastResult)
-        .filter(ForecastResult.horizon == horizon)
+        .filter(ForecastResult.tenant_id == user.tenant_id, ForecastResult.horizon == horizon)
         .order_by(ForecastResult.scope_type.asc(), ForecastResult.target_date.asc())
         .all()
     )

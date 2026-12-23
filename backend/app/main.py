@@ -6,7 +6,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 
-from app.api import analytics, auth, calendar, data, forecasts, planning, profit, settings as settings_api
+from app.api import analytics, auth, calendar, data, forecasts, manuals, planning, profit, settings as settings_api
 from app.core.config import get_settings
 from app.core.database import Base, SessionLocal, engine
 from app.core.deps import seed_roles_and_settings
@@ -51,6 +51,7 @@ app.include_router(forecasts.router, prefix=API_PREFIX)
 app.include_router(calendar.router, prefix=API_PREFIX)
 app.include_router(planning.router, prefix=API_PREFIX)
 app.include_router(profit.router, prefix=API_PREFIX)
+app.include_router(manuals.router, prefix=API_PREFIX)
 app.include_router(settings_api.router, prefix=API_PREFIX)
 
 

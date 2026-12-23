@@ -1,12 +1,14 @@
 # RetailPulse AI
 
-Single-retailer sales forecasting and intelligence platform built with free, open-source technologies.
+Multi-tenant retail sales forecasting and intelligence platform built with free, open-source technologies.
 
 ## Capabilities
-- **Intelligent Data Management**: Upload CSV, XLSX, or XLS sales files with rule-based automatic header mapping, confidence scoring, data cleaning, warning/rejected-row reports, original file preservation, dataset versioning, duplicate-import detection, and explicit Owner approval.
-- **Role-Based Access Control (RBAC)**: Strict backend authorization for `OWNER`, `MANAGER`, and `FINANCE` roles with `bcrypt` password hashing, signed JWT tokens, and audit logging.
-- **Historical Analytics & Product Intelligence**: Transparent 0–100 Product Intelligence Score with component breakdown, growth trends, category comparisons, and honest "Insufficient History" handling.
-- **Forecasting Engine & Reliability Checks**: Chronological rolling backtesting comparing Seasonal Naive, Moving Average, LightGBM, XGBoost, and Statsmodels (ETS/Holt-Winters where supported). Includes missing-data distinction, duplicate detection, stockout caveats, outlier flagging, drift warnings, and calibrated prediction ranges.
+- **Multi-Retailer & Branch Isolation**: Independent business tenants (`tenants` + `branches`) with strict backend/database `tenant_id` isolation, invite-based employee onboarding, and `OWNER` / `MANAGER` / `FINANCE` RBAC.
+- **Currency & Location Intelligence**: Dataset-level currency detection and confirmation (never silently converts or defaults to GBP; shows no symbol + warning when `UNKNOWN`), plus country/state/city/timezone configuration.
+- **Intelligent Data Management**: Upload CSV, XLSX, or XLS sales files with rule-based automatic header mapping, confidence scoring, date+time combining, product/category inconsistency detection, cleaning preview, rejected-row quarantine, original file preservation, dataset versioning, duplicate-import detection, and explicit Owner approval.
+- **Automatic Retail Intelligence & Product Scoring**: Best-selling products by quantity and revenue, slow movers, rising/declining trends, peak shopping days/hours (when timestamps exist), strict order-ID-gated AOV, and 0–100 Product Intelligence Score.
+- **Forecasting Engine & Festival Intelligence**: Chronological rolling backtesting comparing Seasonal Naive, Moving Average, LightGBM, XGBoost, and Statsmodels (ETS/Holt-Winters). Integrates international public/regional holiday calendars (`python-holidays`) and historical festival-lift verification (unverified hypotheses labeled honestly).
+- **Retail Category PDF Manuals**: Downloadable beginner-friendly PDF guides for Grocery & FMCG, Sweets & Bakery, Clothing & Fashion, Electronics, and Pharmacy.
 - **Calendar Intelligence**: Data-driven demand calendar (weekday, weekend, week-of-month, holidays, custom events, closures, promotions) with green/amber/red workload bands.
 - **Employee Planning**: Workload heatmap using predicted transactions as a traffic proxy (explicitly not footfall without visitor counters) plus shift availability management.
 - **Profit Intelligence**: Role-restricted COGS, gross profit, and gross margin analytics powered by separate purchase-cost uploads (marked unavailable when cost data is missing).
@@ -15,7 +17,7 @@ Single-retailer sales forecasting and intelligence platform built with free, ope
 - **Frontend**: React 18, Vite, TypeScript, Tailwind CSS, Recharts, Lucide icons, shadcn-style UI primitives.
 - **Backend**: Python 3.13, FastAPI, Pydantic v2, Pandas, NumPy, SQLAlchemy 2, Alembic.
 - **ML**: LightGBM, XGBoost, Scikit-learn, Statsmodels.
-- **Database**: PostgreSQL (production) with zero-config SQLite fallback for local development and testing.
+- **Database**: PostgreSQL (production via Neon) with zero-config SQLite fallback for local development and testing, plus gzip-compressed `uploaded_file_blobs` persistence.
 
 ## Quick Start (Local Development)
 

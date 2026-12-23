@@ -28,6 +28,9 @@ type Horizon = (typeof HORIZONS)[number];
 
 interface ForecastResponse {
   horizon: Horizon;
+  currency?: string;
+  currency_confirmed?: boolean;
+  currency_warning?: string | null;
   available: boolean;
   available_skus: string[];
   available_categories: string[];
@@ -280,7 +283,7 @@ export const ForecastCentrePage: React.FC = () => {
                       <td className="py-2 pr-3 text-right text-slate-500">{formatNumber(r.lower_bound, 1)}</td>
                       <td className="py-2 pr-3 text-right text-slate-500">{formatNumber(r.upper_bound, 1)}</td>
                       <td className="py-2 pr-3 text-right">
-                        {r.predicted_revenue !== null ? formatCurrency(r.predicted_revenue) : '—'}
+                        {r.predicted_revenue !== null ? formatCurrency(r.predicted_revenue, data.currency || 'UNKNOWN') : '—'}
                       </td>
                       <td className="py-2 pr-3 font-mono text-[11px]">{r.model_name}</td>
                       <td className="py-2"><ReliabilityBadge status={r.reliability_status} /></td>

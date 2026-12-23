@@ -13,9 +13,11 @@ from app.models.entities import (
     ForecastResult,
     ModelMetric,
     ModelVersion,
+    Promotion,
     RetailerSettings,
 )
 from app.services.analytics import load_sales_df
+from app.services.public_calendar import analyze_festival_product_impact, get_public_calendar_for_location
 
 try:
     import lightgbm as lgb
@@ -371,9 +373,12 @@ def _persist_model_comparison(
     train_rows: int,
     d_start: str,
     d_end: str,
+    tenant_id: int = 1,
+    branch_id: Optional[int] = None,
 ) -> ModelVersion:
-    # Deactivate old versions for same scope+horizon
+    # Deactivate old versions for same tenant+scope+horizon
     db.query(ModelVersion).filter(
+        ModelVersion.tenant_id == tenant_id,
         ModelVersion.scope_type == scope_type,
         ModelVersion.scope_key == scope_key,
         ModelVersion.horizon == horizon,
@@ -385,6 +390,8 @@ def _persist_model_comparison(
     for m_name, m_data in bt["model_results"].items():
         is_win = m_name == bt["winner"]
         mv = ModelVersion(
+            tenant_id=tenant_id,
+            branch_id=branch_id,
             model_name=m_name,
             version_tag=tag,
             scope_type=scope_type,
@@ -421,13 +428,18 @@ def _persist_model_comparison(
     return winner_mv
 
 
-def train_and_generate_forecasts(db: Session, max_skus: int = 20) -> Dict[str, Any]:
+def train_and_generate_forecasts(
+    db: Session,
+    max_skus: int = 20,
+    tenant_id: int = 1,
+    branch_id: Optional[int] = None,
+) -> Dict[str, Any]:
     """Run full chronological backtesting and persist multi-horizon forecasts."""
-    sales_df = load_sales_df(db, include_returns=False)
+    sales_df = load_sales_df(db, include_returns=False, tenant_id=tenant_id, branch_id=branch_id)
     if sales_df.empty:
         raise ValueError("No approved sales data available for forecasting.")
 
-    settings_row = db.query(RetailerSettings).filter(RetailerSettings.id == 1).first()
+    settings_row = db.query(RetailerSettings).filter(RetailerSettings.tenant_id == tenant_id).first()
     has_stock = bool(settings_row and settings_row.has_stock_data)
     has_timestamps = bool(sales_df["has_time_component"].any())
 
@@ -437,8 +449,8 @@ def train_and_generate_forecasts(db: Session, max_skus: int = 20) -> Dict[str, A
     if bool(sales_df["is_demo"].any()):
         base_warnings.append("Trained on historical demonstration dataset; dates reflect the uploaded history.")
 
-    # Clear old forecast results so only active predictions are served
-    db.query(ForecastResult).delete()
+    # Clear old forecast results for THIS tenant only
+    db.query(ForecastResult).filter(ForecastResult.tenant_id == tenant_id).delete()
     db.flush()
 
     global_avg_price = float(sales_df["net_revenue"].sum() / max(1.0, sales_df["quantity"].sum()))
@@ -448,8 +460,35 @@ def train_and_generate_forecasts(db: Session, max_skus: int = 20) -> Dict[str, A
 
     closure_dates = {
         e.event_date
-        for e in db.query(CalendarEvent).filter(CalendarEvent.is_store_closed == True).all()  # noqa: E712
+        for e in db.query(CalendarEvent).filter(
+            CalendarEvent.tenant_id == tenant_id,
+            CalendarEvent.is_store_closed == True,  # noqa: E712
+        ).all()
     }
+
+    # Load public holidays / festivals for tenant location & historical festival evidence
+    country_str = settings_row.country if settings_row else ""
+    region_str = settings_row.region if settings_row else ""
+    city_str = settings_row.city if settings_row else ""
+    tz_str = settings_row.timezone_name if settings_row else "UTC"
+    future_years = sorted({max_d.year, (max_d + timedelta(days=35)).year})
+    pub_cal = get_public_calendar_for_location(
+        db, country=country_str, region=region_str, city=city_str, timezone_name=tz_str, years=future_years
+    )
+    pub_event_by_date: Dict[date, str] = {}
+    for pev in pub_cal.get("events", []):
+        try:
+            pub_event_by_date[date.fromisoformat(pev["event_date"])] = pev["title"]
+        except Exception:
+            pass
+
+    fest_impact = analyze_festival_product_impact(db, tenant_id=tenant_id, branch_id=branch_id)
+    fest_evidence_map: Dict[str, Dict[str, Any]] = {
+        ins["festival"]: ins for ins in fest_impact.get("insights", [])
+    }
+    promo_count = db.query(Promotion).filter(Promotion.tenant_id == tenant_id).count()
+    if pub_cal.get("fallback_warning"):
+        base_warnings.append(pub_cal["fallback_warning"])
 
     summary: Dict[str, Any] = {
         "horizons_generated": [],
@@ -470,7 +509,8 @@ def train_and_generate_forecasts(db: Session, max_skus: int = 20) -> Dict[str, A
 
     bt_daily = _chronological_backtest(daily_agg, season_len=7, test_window=7, n_splits=3)
     win_daily = _persist_model_comparison(
-        db, bt_daily, "aggregate", "ALL", "daily", len(daily_agg), str(min_d), str(max_d)
+        db, bt_daily, "aggregate", "ALL", "daily", len(daily_agg), str(min_d), str(max_d),
+        tenant_id=tenant_id, branch_id=branch_id,
     )
     w_name = bt_daily["winner"]
     w_data = bt_daily["model_results"][w_name]
@@ -493,11 +533,26 @@ def train_and_generate_forecasts(db: Session, max_skus: int = 20) -> Dict[str, A
         qty = 0.0 if is_closed else float(p_val)
         lo = 0.0 if is_closed else max(0.0, qty + q10)
         hi = 0.0 if is_closed else max(qty, qty + q90)
-        factors = [f"Model: {w_name}", f"Day: {t_date.strftime('%A')}"]
+        factors = [
+            f"Selected model: {w_name} (chronological backtest WAPE: {w_wape:.1%})",
+            f"Day of week: {t_date.strftime('%A')} | Week of month: {((t_date.day - 1) // 7) + 1} | Month: {t_date.strftime('%B')}",
+            "Parameters: historical sales, day-of-week, week-of-month, seasonality"
+            + (", hourly patterns" if has_timestamps else "")
+            + (", promotions" if promo_count > 0 else ""),
+        ]
+        if t_date in pub_event_by_date:
+            fest_name = pub_event_by_date[t_date]
+            ev_info = fest_evidence_map.get(fest_name)
+            if ev_info and ev_info.get("evidence_status") == "proven_pattern" and ev_info.get("lift_pct") is not None:
+                factors.append(f"Holiday/Festival: {fest_name} (historical {ev_info['lift_pct']:+.1f}% demand vs normal)")
+            else:
+                factors.append(f"Holiday/Festival: {fest_name} (unverified hypothesis — insufficient historical evidence)")
         if is_closed:
             factors.append("Marked store closure")
         daily_rows.append(
             ForecastResult(
+                tenant_id=tenant_id,
+                branch_id=branch_id,
                 model_version_id=win_daily.id,
                 horizon="daily",
                 target_date=t_date,
@@ -529,6 +584,8 @@ def train_and_generate_forecasts(db: Session, max_skus: int = 20) -> Dict[str, A
             hi_sum = sum(r.upper_bound for r in chunk)
             weekly_rows.append(
                 ForecastResult(
+                    tenant_id=tenant_id,
+                    branch_id=branch_id,
                     model_version_id=win_daily.id,
                     horizon="weekly",
                     target_date=chunk[0].target_date,
@@ -566,6 +623,7 @@ def train_and_generate_forecasts(db: Session, max_skus: int = 20) -> Dict[str, A
             win_hr = _persist_model_comparison(
                 db, bt_hr, "aggregate", "ALL", "hourly", len(hourly_agg),
                 str(hourly_agg["ds"].min())[:13], str(hourly_agg["ds"].max())[:13],
+                tenant_id=tenant_id, branch_id=branch_id,
             )
             wh = bt_hr["winner"]
             wh_data = bt_hr["model_results"][wh]
@@ -585,6 +643,8 @@ def train_and_generate_forecasts(db: Session, max_skus: int = 20) -> Dict[str, A
                     qty = float(pv)
                 hr_rows.append(
                     ForecastResult(
+                        tenant_id=tenant_id,
+                        branch_id=branch_id,
                         model_version_id=win_hr.id,
                         horizon="hourly",
                         target_date=f_ts.date(),
@@ -630,6 +690,7 @@ def train_and_generate_forecasts(db: Session, max_skus: int = 20) -> Dict[str, A
         win_m = _persist_model_comparison(
             db, bt_m, "aggregate", "ALL", "monthly", len(monthly_agg),
             str(monthly_agg["ds"].min().date()), str(last_m.date()),
+            tenant_id=tenant_id, branch_id=branch_id,
         )
         wm = bt_m["winner"]
         wm_data = bt_m["model_results"][wm]
@@ -656,6 +717,7 @@ def train_and_generate_forecasts(db: Session, max_skus: int = 20) -> Dict[str, A
         win_m = _persist_model_comparison(
             db, bt_fallback, "aggregate", "ALL", "monthly", len(monthly_agg),
             str(monthly_agg["ds"].min().date()), str(last_m.date()),
+            tenant_id=tenant_id, branch_id=branch_id,
         )
         wm = "moving_average"
         wm_wape = None
@@ -669,6 +731,8 @@ def train_and_generate_forecasts(db: Session, max_skus: int = 20) -> Dict[str, A
         qty = float(max(0.0, pv))
         monthly_rows.append(
             ForecastResult(
+                tenant_id=tenant_id,
+                branch_id=branch_id,
                 model_version_id=win_m.id,
                 horizon="monthly",
                 target_date=f_ts.date(),
@@ -696,6 +760,8 @@ def train_and_generate_forecasts(db: Session, max_skus: int = 20) -> Dict[str, A
     yr_warnings = list(m_warnings) + ["Annual outlook aggregates 12 monthly predictions; uncertainty compounds across horizons."]
     db.add(
         ForecastResult(
+            tenant_id=tenant_id,
+            branch_id=branch_id,
             model_version_id=win_m.id,
             horizon="yearly",
             target_date=monthly_rows[0].target_date,
@@ -740,6 +806,8 @@ def train_and_generate_forecasts(db: Session, max_skus: int = 20) -> Dict[str, A
             qty = 0.0 if t_d in closure_dates else float(max(0.0, pv))
             cat_rows.append(
                 ForecastResult(
+                    tenant_id=tenant_id,
+                    branch_id=branch_id,
                     model_version_id=win_daily.id,
                     horizon="daily",
                     target_date=t_d,
@@ -794,6 +862,8 @@ def train_and_generate_forecasts(db: Session, max_skus: int = 20) -> Dict[str, A
             qty = 0.0 if t_d in closure_dates else float(max(0.0, pv))
             sku_rows.append(
                 ForecastResult(
+                    tenant_id=tenant_id,
+                    branch_id=branch_id,
                     model_version_id=win_daily.id,
                     horizon="daily",
                     target_date=t_d,

@@ -21,9 +21,9 @@ def _workload_band(index_val: float, is_closed: bool = False) -> str:
     return "low"           # green
 
 
-def compute_calendar_patterns(db: Session) -> Dict[str, Any]:
+def compute_calendar_patterns(db: Session, tenant_id: int = 1) -> Dict[str, Any]:
     """Learn weekday, weekend, and week-of-month demand indices purely from actual data."""
-    df = load_sales_df(db, include_returns=False)
+    df = load_sales_df(db, include_returns=False, tenant_id=tenant_id)
     if df.empty:
         return {
             "has_data": False,
@@ -113,9 +113,9 @@ def compute_calendar_patterns(db: Session) -> Dict[str, Any]:
     }
 
 
-def compute_calendar_month(db: Session, year: int, month: int) -> Dict[str, Any]:
-    df = load_sales_df(db, include_returns=False)
-    patterns = compute_calendar_patterns(db)
+def compute_calendar_month(db: Session, year: int, month: int, tenant_id: int = 1) -> Dict[str, Any]:
+    df = load_sales_df(db, include_returns=False, tenant_id=tenant_id)
+    patterns = compute_calendar_patterns(db, tenant_id=tenant_id)
     dow_lookup = {item["dow"]: item for item in patterns.get("weekday_index", [])}
     overall_avg = float(patterns.get("overall_daily_avg_units", 0.0) or 0.0)
 
@@ -136,6 +136,7 @@ def compute_calendar_month(db: Session, year: int, month: int) -> Dict[str, Any]
     forecasts = (
         db.query(ForecastResult)
         .filter(
+            ForecastResult.tenant_id == tenant_id,
             ForecastResult.horizon == "daily",
             ForecastResult.scope_type == "aggregate",
             ForecastResult.target_date >= first_d,
@@ -148,7 +149,7 @@ def compute_calendar_month(db: Session, year: int, month: int) -> Dict[str, Any]
     # Custom events & promotions
     events = (
         db.query(CalendarEvent)
-        .filter(CalendarEvent.event_date <= last_d)
+        .filter(CalendarEvent.tenant_id == tenant_id, CalendarEvent.event_date <= last_d)
         .all()
     )
     events_by_date: Dict[date, List[Dict[str, Any]]] = {}
@@ -167,7 +168,15 @@ def compute_calendar_month(db: Session, year: int, month: int) -> Dict[str, Any]
             })
             cur = date.fromordinal(cur.toordinal() + 1)
 
-    promos = db.query(Promotion).filter(Promotion.start_date <= last_d, Promotion.end_date >= first_d).all()
+    promos = (
+        db.query(Promotion)
+        .filter(
+            Promotion.tenant_id == tenant_id,
+            Promotion.start_date <= last_d,
+            Promotion.end_date >= first_d,
+        )
+        .all()
+    )
     for p in promos:
         cur = max(p.start_date, first_d)
         stop = min(p.end_date, last_d)

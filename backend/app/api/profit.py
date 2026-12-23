@@ -10,6 +10,7 @@ from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.deps import ROLE_FINANCE, ROLE_OWNER, log_audit, require_roles
 from app.models.entities import PurchaseTransaction, UploadedFile, User
+from app.services.file_storage import save_file_blob
 from app.services.ingestion import (
     ALLOWED_EXTENSIONS,
     clean_purchase_dataframe,
@@ -24,10 +25,10 @@ router = APIRouter(prefix="/profit", tags=["Profit Intelligence"])
 
 @router.get("/summary")
 def get_profit_summary(
-    _user: User = Depends(require_roles([ROLE_OWNER, ROLE_FINANCE])),
+    user: User = Depends(require_roles([ROLE_OWNER, ROLE_FINANCE])),
     db: Session = Depends(get_db),
 ):
-    return compute_profitability(db)
+    return compute_profitability(db, tenant_id=user.tenant_id)
 
 
 @router.post("/purchases/upload", status_code=status.HTTP_201_CREATED)
@@ -76,6 +77,7 @@ async def upload_purchases(
         raise HTTPException(status_code=400, detail="No valid purchase-cost rows found in file.")
 
     upload = UploadedFile(
+        tenant_id=owner.tenant_id,
         original_filename=orig_name,
         stored_path=str(dest),
         file_type=ext.lstrip("."),
@@ -89,10 +91,12 @@ async def upload_purchases(
     )
     db.add(upload)
     db.flush()
+    save_file_blob(db, upload.id, "raw", dest)
 
     records = []
     for r in cleaned["valid_df"].itertuples(index=False):
         records.append({
+            "tenant_id": owner.tenant_id,
             "uploaded_file_id": upload.id,
             "purchase_date": r.purchase_date,
             "supplier_invoice": None if r.supplier_invoice in (None, "nan", "None") else str(r.supplier_invoice)[:100],

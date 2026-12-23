@@ -5,21 +5,34 @@ from typing import Any, Dict, List
 import pandas as pd
 from sqlalchemy.orm import Session
 
-from app.models.entities import PurchaseTransaction, RetailerSettings
+from app.core.currency import resolve_effective_currency
+from app.models.entities import DatasetVersion, PurchaseTransaction, RetailerSettings
 from app.services.analytics import load_sales_df
 
 
-def compute_profitability(db: Session) -> Dict[str, Any]:
+def compute_profitability(db: Session, tenant_id: int = 1) -> Dict[str, Any]:
     """Compute honest COGS, gross profit, and gross margin ONLY when purchase-cost data exists.
 
     Uses weighted-average purchase cost per SKU (accounting for purchase returns when present).
     Never computes gross profit from selling price alone; never labels gross profit as net profit.
     """
-    settings_row = db.query(RetailerSettings).filter(RetailerSettings.id == 1).first()
-    currency = settings_row.currency if settings_row else "GBP"
+    settings_row = db.query(RetailerSettings).filter(RetailerSettings.tenant_id == tenant_id).first()
+    latest_ds = (
+        db.query(DatasetVersion)
+        .filter(DatasetVersion.tenant_id == tenant_id, DatasetVersion.is_active == True)  # noqa: E712
+        .order_by(DatasetVersion.version_number.desc())
+        .first()
+    )
+    cur_info = resolve_effective_currency(
+        tenant_currency=settings_row.currency if settings_row else "UNKNOWN",
+        tenant_confirmed=bool(settings_row.currency_confirmed) if settings_row else False,
+        dataset_currency=latest_ds.currency_code if latest_ds else None,
+        dataset_confirmed=bool(latest_ds.currency_confirmed) if latest_ds else False,
+    )
+    currency = cur_info["currency"]
 
-    purchases = db.query(PurchaseTransaction).all()
-    sales_df = load_sales_df(db, include_returns=True)
+    purchases = db.query(PurchaseTransaction).filter(PurchaseTransaction.tenant_id == tenant_id).all()
+    sales_df = load_sales_df(db, include_returns=True, tenant_id=tenant_id)
 
     if not purchases:
         top_rev: List[Dict[str, Any]] = []

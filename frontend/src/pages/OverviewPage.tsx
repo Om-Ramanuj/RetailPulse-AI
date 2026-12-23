@@ -183,7 +183,11 @@ export const OverviewPage: React.FC = () => {
         <KpiCard
           title="Transactions"
           value={formatNumber(kpis.total_transactions)}
-          subtitle={`Avg ${formatCurrency(kpis.avg_order_value, currency)} / txn`}
+          subtitle={
+            kpis.avg_order_value !== null
+              ? `Avg ${formatCurrency(kpis.avg_order_value, currency)} / order`
+              : 'Order IDs not present (AOV unavailable)'
+          }
           icon={<Receipt className="h-5 w-5" />}
           accent="slate"
         />
@@ -319,6 +323,59 @@ export const OverviewPage: React.FC = () => {
           </table>
         </div>
       </SectionCard>
+
+      {/* Plain-Language Retailer Intelligence */}
+      {data.retailer_insights && data.retailer_insights.length > 0 && (
+        <SectionCard
+          title="Automatic Sales Highlights"
+          subtitle="Plain-language summary calculated strictly from your uploaded records"
+        >
+          <ul className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs text-slate-700 dark:text-slate-300">
+            {data.retailer_insights.map((ins, idx) => (
+              <li key={idx} className="rounded-lg bg-slate-50 dark:bg-slate-800/60 px-3 py-2">
+                {ins}
+              </li>
+            ))}
+          </ul>
+          <div className="mt-4 grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+            <div>
+              <p className="font-semibold text-slate-800 dark:text-slate-200 mb-1.5">Best-Selling by Quantity</p>
+              {(data.top_products_by_qty || []).slice(0, 5).map((p) => (
+                <div key={p.sku_id} className="flex justify-between py-1 border-b border-slate-100 dark:border-slate-800">
+                  <span className="truncate pr-2">{p.product_name}</span>
+                  <span className="font-medium shrink-0">{formatNumber(p.units)} units</span>
+                </div>
+              ))}
+            </div>
+            <div>
+              <p className="font-semibold text-emerald-700 dark:text-emerald-400 mb-1.5">Rising Sales Trend</p>
+              {(data.rising_products || []).length === 0 ? (
+                <p className="text-slate-500">Not enough multi-week history yet.</p>
+              ) : (
+                (data.rising_products || []).map((p) => (
+                  <div key={p.sku_id} className="flex justify-between py-1 border-b border-slate-100 dark:border-slate-800">
+                    <span className="truncate pr-2">{p.product_name}</span>
+                    <span className="font-semibold text-emerald-600">+{p.change_pct}%</span>
+                  </div>
+                ))
+              )}
+            </div>
+            <div>
+              <p className="font-semibold text-amber-700 dark:text-amber-400 mb-1.5">Slow-Moving / Declining</p>
+              {(data.slow_moving_products || []).length === 0 ? (
+                <p className="text-slate-500">Requires 14+ days of sales to identify slow movers.</p>
+              ) : (
+                (data.slow_moving_products || []).slice(0, 5).map((p) => (
+                  <div key={p.sku_id} className="flex justify-between py-1 border-b border-slate-100 dark:border-slate-800">
+                    <span className="truncate pr-2">{p.product_name}</span>
+                    <span className="text-slate-500 shrink-0">{formatNumber(p.units)} units</span>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </SectionCard>
+      )}
     </div>
   );
 };

@@ -28,6 +28,7 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
 def create_access_token(
     subject: str,
     role: str,
+    tenant_id: int = 1,
     expires_delta: Optional[timedelta] = None,
 ) -> str:
     settings = get_settings()
@@ -39,6 +40,7 @@ def create_access_token(
     payload: Dict[str, Any] = {
         "sub": subject,
         "role": role,
+        "tenant_id": tenant_id,
         "iat": datetime.now(timezone.utc),
         "exp": expire,
     }

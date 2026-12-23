@@ -18,6 +18,7 @@ import {
 
 const CANONICAL_ORDER = [
   { key: 'transaction_datetime', label: 'Transaction Date / Time', required: true },
+  { key: 'transaction_time', label: 'Transaction Time (if separate)', required: false },
   { key: 'product_name', label: 'Product Name / Description', required: true },
   { key: 'quantity', label: 'Quantity Sold', required: true },
   { key: 'unit_price', label: 'Unit Price', required: true },
@@ -40,8 +41,15 @@ export const DataManagementPage: React.FC = () => {
   const [dayfirst, setDayfirst] = useState<'auto' | 'true' | 'false'>('auto');
   const [importMode, setImportMode] = useState<'append' | 'replace'>('append');
   const [allowDup, setAllowDup] = useState(false);
+  const [datasetCurrency, setDatasetCurrency] = useState('UNKNOWN');
+  const [currencyConfirmed, setCurrencyConfirmed] = useState(false);
 
   const [busy, setBusy] = useState(false);
+  const [confirmTarget, setConfirmTarget] = useState<{
+    kind: 'upload' | 'version';
+    id: number;
+    label: string;
+  } | null>(null);
   const [message, setMessage] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
 
   const refreshLists = async () => {
@@ -66,6 +74,9 @@ export const DataManagementPage: React.FC = () => {
     }
     setMappingDraft(draft);
     setAllowDup(false);
+    const det = rep.uploaded_file.currency_code || rep.uploaded_file.detected_currency || 'UNKNOWN';
+    setDatasetCurrency(det);
+    setCurrencyConfirmed(Boolean(rep.uploaded_file.currency_confirmed));
   };
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -127,6 +138,8 @@ export const DataManagementPage: React.FC = () => {
             mapping: cleanedMap,
             dayfirst: dayfirst === 'auto' ? null : dayfirst === 'true',
             deduplicate_exact: deduplicate,
+            currency_code: datasetCurrency,
+            currency_confirmed: currencyConfirmed && datasetCurrency !== 'UNKNOWN',
           }),
         },
       );
@@ -152,7 +165,12 @@ export const DataManagementPage: React.FC = () => {
         `/data/uploads/${activeReport.uploaded_file.id}/approve`,
         {
           method: 'POST',
-          body: JSON.stringify({ mode: importMode, allow_duplicate_import: allowDup }),
+          body: JSON.stringify({
+            mode: importMode,
+            allow_duplicate_import: allowDup,
+            currency_code: datasetCurrency,
+            currency_confirmed: currencyConfirmed && datasetCurrency !== 'UNKNOWN',
+          }),
         },
       );
       await refreshLists();
@@ -178,15 +196,25 @@ export const DataManagementPage: React.FC = () => {
     }
   };
 
-  const handleDelete = async (uploadId: number, filename: string) => {
-    if (!window.confirm(`Delete "${filename}" and any linked dataset rows?`)) return;
+  const handleConfirmDelete = async () => {
+    if (!confirmTarget) return;
+    setBusy(true);
+    setMessage(null);
     try {
-      await apiRequest(`/data/uploads/${uploadId}`, { method: 'DELETE' });
-      if (activeReport?.uploaded_file.id === uploadId) setActiveReport(null);
+      if (confirmTarget.kind === 'upload') {
+        const res = await apiRequest<{ message: string }>(`/data/uploads/${confirmTarget.id}`, { method: 'DELETE' });
+        if (activeReport?.uploaded_file.id === confirmTarget.id) setActiveReport(null);
+        setMessage({ type: 'success', text: res.message || `Deleted "${confirmTarget.label}".` });
+      } else {
+        const res = await apiRequest<{ message: string }>(`/data/versions/${confirmTarget.id}`, { method: 'DELETE' });
+        setMessage({ type: 'success', text: res.message || `Deleted "${confirmTarget.label}".` });
+      }
+      setConfirmTarget(null);
       await refreshLists();
-      setMessage({ type: 'info', text: `Deleted "${filename}".` });
     } catch (err) {
       setMessage({ type: 'error', text: err instanceof Error ? err.message : 'Delete failed.' });
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -204,6 +232,30 @@ export const DataManagementPage: React.FC = () => {
         <AlertBanner variant={message.type === 'error' ? 'error' : message.type === 'success' ? 'success' : 'info'}>
           {message.text}
         </AlertBanner>
+      )}
+
+      {confirmTarget && isOwner && (
+        <div className="rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs text-rose-900 dark:text-rose-200">
+            <p className="font-semibold">Confirm Permanent Deletion</p>
+            <p className="mt-0.5">
+              Delete <strong>{confirmTarget.label}</strong> and all linked sales/purchase records for this business?
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button size="sm" variant="secondary" disabled={busy} onClick={() => setConfirmTarget(null)}>
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              loading={busy}
+              onClick={handleConfirmDelete}
+              className="bg-rose-600 hover:bg-rose-700 text-white"
+            >
+              Confirm Delete
+            </Button>
+          </div>
+        </div>
       )}
 
       {/* Upload Box */}
@@ -329,6 +381,34 @@ export const DataManagementPage: React.FC = () => {
                       <option value="true">DD/MM/YYYY (UK/IN)</option>
                       <option value="false">MM/DD/YYYY (US)</option>
                     </select>
+                  </label>
+                  <label className="flex items-center gap-2">
+                    Dataset Currency:
+                    <select
+                      value={datasetCurrency}
+                      onChange={(e) => {
+                        setDatasetCurrency(e.target.value);
+                        setCurrencyConfirmed(e.target.value !== 'UNKNOWN');
+                      }}
+                      className="rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1 text-xs"
+                    >
+                      <option value="UNKNOWN">UNKNOWN (No symbol)</option>
+                      <option value="INR">INR (₹)</option>
+                      <option value="GBP">GBP (£)</option>
+                      <option value="USD">USD ($)</option>
+                      <option value="EUR">EUR (€)</option>
+                      <option value="AED">AED</option>
+                      <option value="SGD">SGD (S$)</option>
+                    </select>
+                  </label>
+                  <label className="flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={currencyConfirmed}
+                      disabled={datasetCurrency === 'UNKNOWN'}
+                      onChange={(e) => setCurrencyConfirmed(e.target.checked)}
+                    />
+                    Confirm currency
                   </label>
                   <Button size="sm" loading={busy} onClick={handleRunCleaning}>
                     Run Cleaning & Validation
@@ -492,18 +572,20 @@ export const DataManagementPage: React.FC = () => {
                       </Badge>
                     </td>
                     <td className="py-2.5 flex items-center gap-3">
-                      {isOwner && u.upload_type === 'sales' && (
+                      {isOwner && (
                         <>
+                          {u.upload_type === 'sales' && (
+                            <button
+                              onClick={() => handleOpenReport(u.id)}
+                              className="text-indigo-600 dark:text-indigo-400 hover:underline font-medium"
+                            >
+                              {u.status === 'approved' ? 'Report' : 'Review'}
+                            </button>
+                          )}
                           <button
-                            onClick={() => handleOpenReport(u.id)}
-                            className="text-indigo-600 dark:text-indigo-400 hover:underline font-medium"
-                          >
-                            {u.status === 'approved' ? 'Report' : 'Review'}
-                          </button>
-                          <button
-                            onClick={() => handleDelete(u.id, u.original_filename)}
+                            onClick={() => setConfirmTarget({ kind: 'upload', id: u.id, label: u.original_filename })}
                             className="text-rose-600 hover:text-rose-700"
-                            title="Delete"
+                            title="Delete upload"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -532,7 +614,8 @@ export const DataManagementPage: React.FC = () => {
                   <th className="pb-2 pr-3">Rows</th>
                   <th className="pb-2 pr-3">Date Range</th>
                   <th className="pb-2 pr-3">Timestamps</th>
-                  <th className="pb-2">Status</th>
+                  <th className="pb-2 pr-3">Status</th>
+                  {isOwner && <th className="pb-2">Actions</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -545,11 +628,22 @@ export const DataManagementPage: React.FC = () => {
                       {v.date_start?.slice(0, 10)} → {v.date_end?.slice(0, 10)}
                     </td>
                     <td className="py-2 pr-3">{v.has_timestamps ? 'Yes (Hourly capable)' : 'Date only'}</td>
-                    <td className="py-2">
+                    <td className="py-2 pr-3">
                       <Badge variant={v.is_active ? 'success' : 'default'}>
                         {v.is_active ? 'Active' : 'Archived'}
                       </Badge>
                     </td>
+                    {isOwner && (
+                      <td className="py-2">
+                        <button
+                          onClick={() => setConfirmTarget({ kind: 'version', id: v.id, label: `Dataset Version v${v.version_number}` })}
+                          className="text-rose-600 hover:text-rose-700"
+                          title="Delete dataset version"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>

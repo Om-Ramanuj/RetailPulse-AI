@@ -22,6 +22,9 @@ import {
 } from '../components/common/UI';
 
 interface ProductsResponse {
+  currency?: string;
+  currency_confirmed?: boolean;
+  currency_warning?: string | null;
   items: ProductIntelligenceItem[];
   total: number;
   page: number;
@@ -31,6 +34,8 @@ interface ProductsResponse {
 }
 
 interface ProductDetailResponse {
+  currency?: string;
+  currency_warning?: string | null;
   summary: ProductIntelligenceItem;
   history: { date: string; units: number; revenue: number }[];
   forecasts: { date: string; horizon: string; predicted_qty: number; lower_bound: number; upper_bound: number; reliability_status: string }[];
@@ -247,7 +252,7 @@ export const ProductIntelligencePage: React.FC = () => {
                     )}
                   </td>
                   <td className="py-2.5 pr-3 text-right">{formatNumber(p.total_units)}</td>
-                  <td className="py-2.5 pr-3 text-right font-medium">{formatCurrency(p.total_revenue)}</td>
+                  <td className="py-2.5 pr-3 text-right font-medium">{formatCurrency(p.total_revenue, data.currency || 'UNKNOWN')}</td>
                   <td className="py-2.5 pr-3">
                     {p.forecast_reliability === 'not_forecasted' ? (
                       <Badge>Not Forecasted</Badge>
@@ -342,7 +347,7 @@ export const ProductIntelligencePage: React.FC = () => {
                   </div>
                   <div className="rounded-lg bg-slate-50 dark:bg-slate-800 p-3">
                     <p className="text-slate-500">Avg Price</p>
-                    <p className="mt-1 text-lg font-bold">{formatCurrency(detail.summary.avg_unit_price)}</p>
+                    <p className="mt-1 text-lg font-bold">{formatCurrency(detail.summary.avg_unit_price, detail.currency || data?.currency || 'UNKNOWN')}</p>
                   </div>
                   <div className="rounded-lg bg-slate-50 dark:bg-slate-800 p-3">
                     <p className="text-slate-500">Demand CV</p>

@@ -12,14 +12,19 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.core.currency import detect_dataset_currency, normalize_currency_code
 from app.core.database import get_db
-from app.core.deps import ROLE_OWNER, get_current_user, log_audit, require_roles
+from app.core.deps import ROLE_OWNER, get_current_user, log_audit, require_roles, resolve_authorized_branch_id
 from app.models.entities import (
     Category,
     CleaningLog,
     DataQualityReport,
     DatasetVersion,
+    ForecastResult,
+    ModelVersion,
     Product,
+    PurchaseTransaction,
+    RetailerSettings,
     SalesTransaction,
     UploadedFile,
     User,
@@ -31,6 +36,7 @@ from app.schemas.data import (
     DatasetVersionResponse,
     UploadedFileSummary,
 )
+from app.services.file_storage import ensure_local_file, save_file_blob
 from app.services.ingestion import (
     ALLOWED_EXTENSIONS,
     clean_sales_dataframe,
@@ -45,6 +51,8 @@ router = APIRouter(prefix="/data", tags=["Data Management"])
 def _to_file_summary(u: UploadedFile) -> UploadedFileSummary:
     return UploadedFileSummary(
         id=u.id,
+        tenant_id=u.tenant_id,
+        branch_id=u.branch_id,
         original_filename=u.original_filename,
         file_type=u.file_type,
         upload_type=u.upload_type,
@@ -53,6 +61,9 @@ def _to_file_summary(u: UploadedFile) -> UploadedFileSummary:
         row_count=u.row_count,
         status=u.status,
         is_demo=u.is_demo,
+        detected_currency=u.detected_currency,
+        currency_code=u.currency_code,
+        currency_confirmed=bool(u.currency_confirmed),
         created_at=u.created_at,
         notes=u.notes or "",
     )
@@ -76,12 +87,22 @@ def _build_quality_response(db: Session, upload: UploadedFile) -> DataQualityRep
         .all()
     ]
     sample_rejected = []
-    if upload.rejected_path and Path(upload.rejected_path).exists():
+    rej_path = ensure_local_file(db, upload.id, "rejected", upload.rejected_path)
+    if rej_path and rej_path.exists():
         try:
-            rej_df = pd.read_csv(upload.rejected_path, nrows=25)
+            rej_df = pd.read_csv(rej_path, nrows=25)
             sample_rejected = rej_df.fillna("").astype(str).to_dict(orient="records")
         except Exception:
             sample_rejected = []
+
+    sample_cleaned = []
+    stg_path = ensure_local_file(db, upload.id, "staged", upload.staged_path)
+    if stg_path and stg_path.exists():
+        try:
+            cln_df = pd.read_csv(stg_path, nrows=10)
+            sample_cleaned = cln_df.fillna("").astype(str).to_dict(orient="records")
+        except Exception:
+            sample_cleaned = []
 
     if report is None:
         return DataQualityReportResponse(
@@ -102,6 +123,7 @@ def _build_quality_response(db: Session, upload: UploadedFile) -> DataQualityRep
             duplicate_import_detected=False,
             cleaning_logs=logs,
             sample_rejected_rows=sample_rejected,
+            sample_cleaned_rows=sample_cleaned,
         )
 
     return DataQualityReportResponse(
@@ -124,19 +146,24 @@ def _build_quality_response(db: Session, upload: UploadedFile) -> DataQualityRep
         duplicate_import_detected=report.duplicate_import_detected,
         cleaning_logs=logs,
         sample_rejected_rows=sample_rejected,
+        sample_cleaned_rows=sample_cleaned,
     )
 
 
-def _sync_products_and_categories(db: Session, df: pd.DataFrame) -> None:
-    existing_cats = {c.name: c for c in db.query(Category).all()}
+def _sync_products_and_categories(db: Session, df: pd.DataFrame, tenant_id: int) -> None:
+    existing_cats = {
+        c.name: c for c in db.query(Category).filter(Category.tenant_id == tenant_id).all()
+    }
     for cat_name in df["category"].dropna().unique().tolist():
         if cat_name not in existing_cats:
-            c = Category(name=str(cat_name)[:120])
+            c = Category(tenant_id=tenant_id, name=str(cat_name)[:120])
             db.add(c)
             db.flush()
             existing_cats[c.name] = c
 
-    existing_skus = {p.sku_id for p in db.query(Product.sku_id).all()}
+    existing_skus = {
+        p.sku_id for p in db.query(Product.sku_id).filter(Product.tenant_id == tenant_id).all()
+    }
     grouped = (
         df.groupby("sku_id", as_index=False)
         .agg(
@@ -151,6 +178,7 @@ def _sync_products_and_categories(db: Session, df: pd.DataFrame) -> None:
             cat = existing_cats.get(row.category)
             new_products.append(
                 Product(
+                    tenant_id=tenant_id,
                     sku_id=str(row.sku_id)[:100],
                     product_name=str(row.product_name)[:255],
                     category_id=cat.id if cat else None,
@@ -166,6 +194,8 @@ def _bulk_insert_sales(
     db: Session,
     df: pd.DataFrame,
     dataset_version_id: int,
+    tenant_id: int,
+    branch_id: Optional[int] = None,
     is_demo: bool = False,
     chunk_size: int = 2000,
 ) -> int:
@@ -184,6 +214,8 @@ def _bulk_insert_sales(
 
         records.append(
             {
+                "tenant_id": tenant_id,
+                "branch_id": branch_id,
                 "dataset_version_id": dataset_version_id,
                 "transaction_id": None if pd.isna(row.transaction_id) else str(row.transaction_id)[:100],
                 "transaction_datetime": dt_val,
@@ -210,10 +242,15 @@ def _bulk_insert_sales(
 
 @router.get("/uploads", response_model=List[UploadedFileSummary])
 def list_uploads(
-    _user: User = Depends(get_current_user),
+    user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    rows = db.query(UploadedFile).order_by(UploadedFile.created_at.desc()).all()
+    rows = (
+        db.query(UploadedFile)
+        .filter(UploadedFile.tenant_id == user.tenant_id)
+        .order_by(UploadedFile.created_at.desc())
+        .all()
+    )
     return [_to_file_summary(r) for r in rows]
 
 
@@ -221,10 +258,12 @@ def list_uploads(
 async def upload_sales_file(
     file: UploadFile = File(...),
     is_demo: bool = Query(default=False),
+    branch_id: Optional[int] = Query(default=None),
     notes: str = Query(default=""),
     owner: User = Depends(require_roles([ROLE_OWNER])),
     db: Session = Depends(get_db),
 ):
+    resolved_branch_id = resolve_authorized_branch_id(db, owner.tenant_id, branch_id)
     settings = get_settings()
     orig_name = Path(file.filename or "upload.csv").name
     ext = Path(orig_name).suffix.lower()
@@ -265,7 +304,11 @@ async def upload_sales_file(
     file_hash = compute_sha256(dest_path)
     duplicate_import = (
         db.query(UploadedFile)
-        .filter(UploadedFile.file_hash == file_hash, UploadedFile.status == "approved")
+        .filter(
+            UploadedFile.tenant_id == owner.tenant_id,
+            UploadedFile.file_hash == file_hash,
+            UploadedFile.status == "approved",
+        )
         .first()
         is not None
     )
@@ -273,6 +316,10 @@ async def upload_sales_file(
     try:
         df = read_tabular_file(dest_path)
         inspection = inspect_dataframe(df, upload_type="sales")
+        rs = db.query(RetailerSettings).filter(RetailerSettings.tenant_id == owner.tenant_id).first()
+        det_cur, det_conf, det_reason = detect_dataset_currency(
+            df, filename=orig_name, country_hint=rs.country if rs else ""
+        )
     except Exception as exc:
         dest_path.unlink(missing_ok=True)
         raise HTTPException(status_code=400, detail=f"Could not read file: {exc}")
@@ -282,6 +329,8 @@ async def upload_sales_file(
         raise HTTPException(status_code=400, detail="Uploaded file has headers but zero data rows.")
 
     upload = UploadedFile(
+        tenant_id=owner.tenant_id,
+        branch_id=resolved_branch_id,
         original_filename=orig_name,
         stored_path=str(dest_path),
         file_type=ext.lstrip("."),
@@ -291,11 +340,16 @@ async def upload_sales_file(
         row_count=inspection["row_count"],
         status="inspected",
         is_demo=is_demo,
+        detected_currency=det_cur,
+        currency_code=det_cur if det_cur != "UNKNOWN" else None,
+        currency_confirmed=False,
         uploaded_by_id=owner.id,
         proposed_mapping=inspection["proposed_mapping"],
         notes=notes,
     )
     db.add(upload)
+    db.flush()
+    save_file_blob(db, upload.id, "raw", dest_path)
     db.commit()
     db.refresh(upload)
 
@@ -306,6 +360,10 @@ async def upload_sales_file(
         warnings.append("One or more required or financial/date columns have low confidence or ambiguity. Confirm mapping before cleaning.")
     if inspection["duplicate_rows_raw"] > 0:
         warnings.append(f"Detected {inspection['duplicate_rows_raw']} exact duplicate rows in the raw file.")
+    if det_cur == "UNKNOWN":
+        warnings.append("Currency could not be detected from this file. Please confirm the dataset currency before approving.")
+    else:
+        warnings.append(f"Detected currency: {det_cur} ({det_reason}). Please confirm or correct it.")
 
     report = DataQualityReport(
         uploaded_file_id=upload.id,
@@ -344,15 +402,19 @@ def confirm_mapping_and_clean(
     owner: User = Depends(require_roles([ROLE_OWNER])),
     db: Session = Depends(get_db),
 ):
-    upload = db.query(UploadedFile).filter(UploadedFile.id == upload_id).first()
+    upload = (
+        db.query(UploadedFile)
+        .filter(UploadedFile.id == upload_id, UploadedFile.tenant_id == owner.tenant_id)
+        .first()
+    )
     if not upload:
         raise HTTPException(status_code=404, detail="Uploaded file not found.")
     if upload.status == "approved":
         raise HTTPException(status_code=400, detail="This upload is already approved. Upload a new file to make changes.")
 
-    raw_path = Path(upload.stored_path)
-    if not raw_path.exists():
-        raise HTTPException(status_code=404, detail="Preserved raw file not found on disk.")
+    raw_path = ensure_local_file(db, upload.id, "raw", upload.stored_path)
+    if not raw_path or not raw_path.exists():
+        raise HTTPException(status_code=404, detail="Preserved raw file not found in storage.")
 
     try:
         raw_df = read_tabular_file(raw_path)
@@ -369,8 +431,10 @@ def confirm_mapping_and_clean(
     staged_path = settings.upload_path / f"staged_{upload.id}.csv"
     rejected_path = settings.upload_path / f"rejected_{upload.id}.csv"
     result["valid_df"].to_csv(staged_path, index=False)
+    save_file_blob(db, upload.id, "staged", staged_path)
     if result["rejected_rows"] > 0:
         result["rejected_df"].to_csv(rejected_path, index=False)
+        save_file_blob(db, upload.id, "rejected", rejected_path)
         upload.rejected_path = str(rejected_path)
     else:
         upload.rejected_path = None
@@ -378,6 +442,10 @@ def confirm_mapping_and_clean(
     upload.confirmed_mapping = payload.mapping
     upload.staged_path = str(staged_path)
     upload.status = "awaiting_approval"
+    if payload.currency_code:
+        cur = normalize_currency_code(payload.currency_code)
+        upload.currency_code = cur if cur != "UNKNOWN" else None
+        upload.currency_confirmed = bool(payload.currency_confirmed) and (cur != "UNKNOWN")
     if payload.notes:
         upload.notes = payload.notes
 
@@ -433,10 +501,14 @@ def confirm_mapping_and_clean(
 @router.get("/uploads/{upload_id}/report", response_model=DataQualityReportResponse)
 def get_upload_report(
     upload_id: int,
-    _owner: User = Depends(require_roles([ROLE_OWNER])),
+    owner: User = Depends(require_roles([ROLE_OWNER])),
     db: Session = Depends(get_db),
 ):
-    upload = db.query(UploadedFile).filter(UploadedFile.id == upload_id).first()
+    upload = (
+        db.query(UploadedFile)
+        .filter(UploadedFile.id == upload_id, UploadedFile.tenant_id == owner.tenant_id)
+        .first()
+    )
     if not upload:
         raise HTTPException(status_code=404, detail="Uploaded file not found.")
     return _build_quality_response(db, upload)
@@ -449,7 +521,11 @@ def approve_upload(
     owner: User = Depends(require_roles([ROLE_OWNER])),
     db: Session = Depends(get_db),
 ):
-    upload = db.query(UploadedFile).filter(UploadedFile.id == upload_id).first()
+    upload = (
+        db.query(UploadedFile)
+        .filter(UploadedFile.id == upload_id, UploadedFile.tenant_id == owner.tenant_id)
+        .first()
+    )
     if not upload:
         raise HTTPException(status_code=404, detail="Uploaded file not found.")
     if upload.status != "awaiting_approval":
@@ -462,24 +538,39 @@ def approve_upload(
             status_code=409,
             detail="Duplicate import detected (identical file hash already approved). Explicitly confirm allow_duplicate_import to proceed.",
         )
-    if not upload.staged_path or not Path(upload.staged_path).exists():
+    staged_path = ensure_local_file(db, upload.id, "staged", upload.staged_path)
+    if not staged_path or not staged_path.exists():
         raise HTTPException(status_code=404, detail="Cleaned staging file missing. Re-run cleaning.")
 
-    staged_df = pd.read_csv(upload.staged_path, low_memory=False)
+    staged_df = pd.read_csv(staged_path, low_memory=False)
     if len(staged_df) == 0:
         raise HTTPException(status_code=400, detail="Zero valid rows available to import.")
 
     staged_df["transaction_datetime"] = pd.to_datetime(staged_df["transaction_datetime"], utc=True)
     staged_df["transaction_date"] = pd.to_datetime(staged_df["transaction_date"]).dt.date
 
+    branch_id = resolve_authorized_branch_id(db, owner.tenant_id, payload.branch_id or upload.branch_id)
+
+    if payload.currency_code:
+        cur = normalize_currency_code(payload.currency_code)
+        upload.currency_code = cur if cur != "UNKNOWN" else None
+        upload.currency_confirmed = bool(payload.currency_confirmed) and (cur != "UNKNOWN")
+
     if payload.mode == "replace":
-        # Explicitly authorized replacement of historical dataset
-        db.query(SalesTransaction).delete()
-        db.query(DatasetVersion).update({"is_active": False})
+        # Explicitly authorized replacement of THIS tenant's historical dataset only
+        db.query(SalesTransaction).filter(SalesTransaction.tenant_id == owner.tenant_id).delete()
+        db.query(DatasetVersion).filter(DatasetVersion.tenant_id == owner.tenant_id).update({"is_active": False})
         db.flush()
 
-    max_ver = db.query(func.max(DatasetVersion.version_number)).scalar() or 0
+    max_ver = (
+        db.query(func.max(DatasetVersion.version_number))
+        .filter(DatasetVersion.tenant_id == owner.tenant_id)
+        .scalar()
+        or 0
+    )
     version = DatasetVersion(
+        tenant_id=owner.tenant_id,
+        branch_id=branch_id,
         version_number=max_ver + 1,
         uploaded_file_id=upload.id,
         import_mode="demo" if upload.is_demo else payload.mode,
@@ -487,6 +578,8 @@ def approve_upload(
         date_start=staged_df["transaction_datetime"].min().to_pydatetime(),
         date_end=staged_df["transaction_datetime"].max().to_pydatetime(),
         has_timestamps=bool(staged_df["has_time_component"].any()),
+        currency_code=upload.currency_code or ("GBP" if upload.is_demo else None),
+        currency_confirmed=bool(upload.currency_confirmed or upload.is_demo),
         is_demo=upload.is_demo,
         is_active=True,
         approved_by_id=owner.id,
@@ -496,8 +589,15 @@ def approve_upload(
     db.add(version)
     db.flush()
 
-    _sync_products_and_categories(db, staged_df)
-    inserted = _bulk_insert_sales(db, staged_df, dataset_version_id=version.id, is_demo=upload.is_demo)
+    _sync_products_and_categories(db, staged_df, tenant_id=owner.tenant_id)
+    inserted = _bulk_insert_sales(
+        db,
+        staged_df,
+        dataset_version_id=version.id,
+        tenant_id=owner.tenant_id,
+        branch_id=branch_id,
+        is_demo=upload.is_demo,
+    )
     upload.status = "approved"
     db.commit()
     db.refresh(version)
@@ -509,9 +609,12 @@ def approve_upload(
         "dataset_version",
         str(version.id),
         {"mode": payload.mode, "rows_inserted": inserted, "filename": upload.original_filename},
+        tenant_id=owner.tenant_id,
     )
     return DatasetVersionResponse(
         id=version.id,
+        tenant_id=version.tenant_id,
+        branch_id=version.branch_id,
         version_number=version.version_number,
         uploaded_file_id=version.uploaded_file_id,
         import_mode=version.import_mode,
@@ -519,6 +622,8 @@ def approve_upload(
         date_start=version.date_start,
         date_end=version.date_end,
         has_timestamps=version.has_timestamps,
+        currency_code=version.currency_code,
+        currency_confirmed=version.currency_confirmed,
         is_demo=version.is_demo,
         is_active=version.is_active,
         approved_at=version.approved_at,
@@ -532,35 +637,150 @@ def delete_upload(
     owner: User = Depends(require_roles([ROLE_OWNER])),
     db: Session = Depends(get_db),
 ):
-    upload = db.query(UploadedFile).filter(UploadedFile.id == upload_id).first()
+    upload = (
+        db.query(UploadedFile)
+        .filter(UploadedFile.id == upload_id, UploadedFile.tenant_id == owner.tenant_id)
+        .first()
+    )
     if not upload:
         raise HTTPException(status_code=404, detail="Uploaded file not found.")
-    if upload.status == "approved":
-        # Remove transactions tied to this upload's dataset version(s)
-        versions = db.query(DatasetVersion).filter(DatasetVersion.uploaded_file_id == upload.id).all()
-        for v in versions:
-            db.query(SalesTransaction).filter(SalesTransaction.dataset_version_id == v.id).delete()
-            v.is_active = False
+
+    deleted_sales = 0
+    deleted_purchases = 0
+
+    # 1. Remove purchase transactions linked to this upload (prevents FK error)
+    deleted_purchases = (
+        db.query(PurchaseTransaction)
+        .filter(
+            PurchaseTransaction.uploaded_file_id == upload.id,
+            PurchaseTransaction.tenant_id == owner.tenant_id,
+        )
+        .delete(synchronize_session=False)
+    )
+
+    # 2. Remove sales transactions & unlink/remove dataset versions linked to this upload
+    versions = (
+        db.query(DatasetVersion)
+        .filter(DatasetVersion.uploaded_file_id == upload.id, DatasetVersion.tenant_id == owner.tenant_id)
+        .all()
+    )
+    for v in versions:
+        deleted_sales += (
+            db.query(SalesTransaction)
+            .filter(
+                SalesTransaction.dataset_version_id == v.id,
+                SalesTransaction.tenant_id == owner.tenant_id,
+            )
+            .delete(synchronize_session=False)
+        )
+        db.delete(v)
+
+    db.flush()
+
+    # 3. If tenant has no remaining sales, clear stale forecasts/models for this tenant
+    remaining_sales = (
+        db.query(SalesTransaction)
+        .filter(SalesTransaction.tenant_id == owner.tenant_id)
+        .count()
+    )
+    if remaining_sales == 0:
+        db.query(ForecastResult).filter(ForecastResult.tenant_id == owner.tenant_id).delete(synchronize_session=False)
+        db.query(ModelVersion).filter(ModelVersion.tenant_id == owner.tenant_id).delete(synchronize_session=False)
 
     for p_str in (upload.stored_path, upload.staged_path, upload.rejected_path):
         if p_str:
             Path(p_str).unlink(missing_ok=True)
+
     fname = upload.original_filename
     db.delete(upload)
     db.commit()
-    log_audit(db, owner, "delete_upload", "uploaded_file", str(upload_id), {"filename": fname})
-    return {"message": f"Deleted '{fname}'."}
+    log_audit(
+        db,
+        owner,
+        "delete_upload",
+        "uploaded_file",
+        str(upload_id),
+        {
+            "filename": fname,
+            "deleted_sales_rows": deleted_sales,
+            "deleted_purchase_rows": deleted_purchases,
+        },
+        tenant_id=owner.tenant_id,
+    )
+    return {
+        "message": f"Deleted '{fname}' ({deleted_sales} sales rows, {deleted_purchases} purchase rows removed).",
+        "deleted_sales_rows": deleted_sales,
+        "deleted_purchase_rows": deleted_purchases,
+    }
+
+
+@router.delete("/versions/{version_id}")
+def delete_dataset_version(
+    version_id: int,
+    owner: User = Depends(require_roles([ROLE_OWNER])),
+    db: Session = Depends(get_db),
+):
+    version = (
+        db.query(DatasetVersion)
+        .filter(DatasetVersion.id == version_id, DatasetVersion.tenant_id == owner.tenant_id)
+        .first()
+    )
+    if not version:
+        raise HTTPException(status_code=404, detail="Dataset version not found.")
+
+    deleted_sales = (
+        db.query(SalesTransaction)
+        .filter(
+            SalesTransaction.dataset_version_id == version.id,
+            SalesTransaction.tenant_id == owner.tenant_id,
+        )
+        .delete(synchronize_session=False)
+    )
+    ver_num = version.version_number
+    db.delete(version)
+    db.flush()
+
+    remaining_sales = (
+        db.query(SalesTransaction)
+        .filter(SalesTransaction.tenant_id == owner.tenant_id)
+        .count()
+    )
+    if remaining_sales == 0:
+        db.query(ForecastResult).filter(ForecastResult.tenant_id == owner.tenant_id).delete(synchronize_session=False)
+        db.query(ModelVersion).filter(ModelVersion.tenant_id == owner.tenant_id).delete(synchronize_session=False)
+
+    db.commit()
+    log_audit(
+        db,
+        owner,
+        "delete_dataset_version",
+        "dataset_version",
+        str(version_id),
+        {"version_number": ver_num, "deleted_sales_rows": deleted_sales},
+        tenant_id=owner.tenant_id,
+    )
+    return {
+        "message": f"Deleted Dataset Version v{ver_num} ({deleted_sales} sales rows removed).",
+        "deleted_sales_rows": deleted_sales,
+    }
 
 
 @router.get("/versions", response_model=List[DatasetVersionResponse])
 def list_dataset_versions(
-    _user: User = Depends(get_current_user),
+    user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    rows = db.query(DatasetVersion).order_by(DatasetVersion.version_number.desc()).all()
+    rows = (
+        db.query(DatasetVersion)
+        .filter(DatasetVersion.tenant_id == user.tenant_id)
+        .order_by(DatasetVersion.version_number.desc())
+        .all()
+    )
     return [
         DatasetVersionResponse(
             id=v.id,
+            tenant_id=v.tenant_id,
+            branch_id=v.branch_id,
             version_number=v.version_number,
             uploaded_file_id=v.uploaded_file_id,
             import_mode=v.import_mode,
@@ -568,6 +788,8 @@ def list_dataset_versions(
             date_start=v.date_start,
             date_end=v.date_end,
             has_timestamps=v.has_timestamps,
+            currency_code=v.currency_code,
+            currency_confirmed=bool(v.currency_confirmed),
             is_demo=v.is_demo,
             is_active=v.is_active,
             approved_at=v.approved_at,
@@ -575,6 +797,52 @@ def list_dataset_versions(
         )
         for v in rows
     ]
+
+
+@router.patch("/versions/{version_id}/currency", response_model=DatasetVersionResponse)
+def update_dataset_currency(
+    version_id: int,
+    currency_code: str = Query(..., min_length=3, max_length=10),
+    currency_confirmed: bool = Query(default=True),
+    owner: User = Depends(require_roles([ROLE_OWNER])),
+    db: Session = Depends(get_db),
+):
+    v = (
+        db.query(DatasetVersion)
+        .filter(DatasetVersion.id == version_id, DatasetVersion.tenant_id == owner.tenant_id)
+        .first()
+    )
+    if not v:
+        raise HTTPException(status_code=404, detail="Dataset version not found.")
+    cur = normalize_currency_code(currency_code)
+    v.currency_code = cur
+    v.currency_confirmed = bool(currency_confirmed) and (cur != "UNKNOWN")
+    if v.uploaded_file_id:
+        uf = db.query(UploadedFile).filter(UploadedFile.id == v.uploaded_file_id).first()
+        if uf:
+            uf.currency_code = v.currency_code
+            uf.currency_confirmed = v.currency_confirmed
+    db.commit()
+    db.refresh(v)
+    log_audit(db, owner, "update_dataset_currency", "dataset_version", str(v.id), {"currency": cur}, tenant_id=owner.tenant_id)
+    return DatasetVersionResponse(
+        id=v.id,
+        tenant_id=v.tenant_id,
+        branch_id=v.branch_id,
+        version_number=v.version_number,
+        uploaded_file_id=v.uploaded_file_id,
+        import_mode=v.import_mode,
+        row_count=v.row_count,
+        date_start=v.date_start,
+        date_end=v.date_end,
+        has_timestamps=v.has_timestamps,
+        currency_code=v.currency_code,
+        currency_confirmed=v.currency_confirmed,
+        is_demo=v.is_demo,
+        is_active=v.is_active,
+        approved_at=v.approved_at,
+        notes=v.notes or "",
+    )
 
 
 @router.post("/demo/import-uci", response_model=DataQualityReportResponse)
@@ -607,6 +875,7 @@ def import_uci_demo_dataset(
     file_hash = compute_sha256(dest_path)
 
     upload = UploadedFile(
+        tenant_id=owner.tenant_id,
         original_filename=f"UCI_Online_Retail_II_sample_{len(df)}rows.xlsx",
         stored_path=str(dest_path),
         file_type="xlsx",
@@ -616,11 +885,16 @@ def import_uci_demo_dataset(
         row_count=len(df),
         status="inspected",
         is_demo=True,
+        detected_currency="GBP",
+        currency_code="GBP",
+        currency_confirmed=True,
         uploaded_by_id=owner.id,
         proposed_mapping=inspection["proposed_mapping"],
         notes="Real historical UCI Online Retail II dataset (2009-2011). Demonstration mode only; not current sales.",
     )
     db.add(upload)
+    db.flush()
+    save_file_blob(db, upload.id, "raw", dest_path)
     db.commit()
     db.refresh(upload)
 

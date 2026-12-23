@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { HardDriveDownload, Shield, UserPlus } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { apiRequest, formatBytes } from '../lib/api';
+import { apiRequest, downloadCsv, formatBytes } from '../lib/api';
 import type { StoreSettings, User, UserRole } from '../types';
 import {
   AlertBanner,
@@ -129,21 +129,72 @@ export const SettingsPage: React.FC = () => {
             <input
               type="text"
               disabled={!isOwner}
+              placeholder="e.g. India, United Kingdom, United States"
               value={store.country}
               onChange={(e) => setStore({ ...store, country: e.target.value })}
               className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2"
             />
           </div>
           <div>
-            <label className="block mb-1 text-slate-500">Currency (ISO)</label>
+            <label className="block mb-1 text-slate-500">State / Province / Region</label>
             <input
               type="text"
               disabled={!isOwner}
-              maxLength={3}
-              value={store.currency}
-              onChange={(e) => setStore({ ...store, currency: e.target.value.toUpperCase() })}
+              placeholder="e.g. Gujarat, Maharashtra, England"
+              value={store.region}
+              onChange={(e) => setStore({ ...store, region: e.target.value })}
               className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2"
             />
+          </div>
+          <div>
+            <label className="block mb-1 text-slate-500">City</label>
+            <input
+              type="text"
+              disabled={!isOwner}
+              placeholder="e.g. Vadodara, Mumbai, London"
+              value={store.city || ''}
+              onChange={(e) => setStore({ ...store, city: e.target.value })}
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2"
+            />
+          </div>
+          <div>
+            <label className="block mb-1 text-slate-500">Currency (ISO)</label>
+            <select
+              disabled={!isOwner}
+              value={store.currency}
+              onChange={(e) => setStore({ ...store, currency: e.target.value, currency_confirmed: e.target.value !== 'UNKNOWN' })}
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2"
+            >
+              <option value="UNKNOWN">UNKNOWN (No symbol)</option>
+              <option value="INR">INR (₹)</option>
+              <option value="GBP">GBP (£)</option>
+              <option value="USD">USD ($)</option>
+              <option value="EUR">EUR (€)</option>
+              <option value="AED">AED</option>
+              <option value="SGD">SGD (S$)</option>
+              <option value="CAD">CAD (CA$)</option>
+              <option value="AUD">AUD (A$)</option>
+              <option value="JPY">JPY (¥)</option>
+            </select>
+            {store.currency_warning && (
+              <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">{store.currency_warning}</p>
+            )}
+          </div>
+          <div>
+            <label className="block mb-1 text-slate-500">Retail Category</label>
+            <select
+              disabled={!isOwner}
+              value={store.retail_category || 'general'}
+              onChange={(e) => setStore({ ...store, retail_category: e.target.value })}
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2"
+            >
+              <option value="general">General Retail</option>
+              <option value="grocery_fmcg">Grocery & FMCG</option>
+              <option value="sweets_bakery">Sweets & Bakery</option>
+              <option value="clothing_fashion">Clothing & Fashion</option>
+              <option value="electronics">Electronics</option>
+              <option value="pharmacy">Pharmacy</option>
+            </select>
           </div>
           <div>
             <label className="block mb-1 text-slate-500">Timezone</label>
@@ -290,6 +341,32 @@ export const SettingsPage: React.FC = () => {
           </SectionCard>
         </>
       )}
+
+      {/* Retail Category PDF Manuals */}
+      <SectionCard
+        title="Retail Category PDF Manuals"
+        subtitle="Beginner-friendly guides explaining required columns, metrics, forecasts, and limitations"
+      >
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+          {[
+            { key: 'grocery_fmcg', label: 'Grocery & FMCG' },
+            { key: 'sweets_bakery', label: 'Sweets & Bakery' },
+            { key: 'clothing_fashion', label: 'Clothing & Fashion' },
+            { key: 'electronics', label: 'Electronics' },
+            { key: 'pharmacy', label: 'Pharmacy (Sales Only)' },
+          ].map((m) => (
+            <button
+              key={m.key}
+              type="button"
+              onClick={() => downloadCsv(`/manuals/${m.key}/pdf`, `RetailPulse_${m.key}_manual.pdf`)}
+              className="flex items-center justify-between rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-2.5 text-left hover:bg-slate-50 dark:hover:bg-slate-800"
+            >
+              <span className="font-medium text-slate-800 dark:text-slate-200">{m.label}</span>
+              <span className="text-indigo-600 dark:text-indigo-400 font-semibold">PDF ↓</span>
+            </button>
+          ))}
+        </div>
+      </SectionCard>
     </div>
   );
 };

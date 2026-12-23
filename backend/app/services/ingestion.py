@@ -30,6 +30,14 @@ CANONICAL_FIELDS: List[Dict[str, Any]] = [
         ],
     },
     {
+        "name": "transaction_time",
+        "required": False,
+        "kind": "string",
+        "aliases": [
+            "invoice_time", "sale_time", "order_time", "bill_time", "time", "txn_time",
+        ],
+    },
+    {
         "name": "sku_id",
         "required": False,
         "kind": "string",
@@ -417,19 +425,51 @@ def clean_sales_dataframe(
     # Date parsing (handle mixed formats; respect optional dayfirst hint)
     raw_dt = work[mapping["transaction_datetime"]]
     if dayfirst is None:
-        # Try pandas mixed parsing
         parsed_dt = pd.to_datetime(raw_dt, errors="coerce", format="mixed")
     else:
         parsed_dt = pd.to_datetime(raw_dt, errors="coerce", dayfirst=dayfirst, format="mixed")
+
+    time_col = mapping.get("transaction_time")
+    if time_col and time_col in work.columns and not _detect_time_component(parsed_dt):
+        combined = raw_dt.astype(str).str.strip() + " " + work[time_col].astype(str).str.strip()
+        parsed_combined = (
+            pd.to_datetime(combined, errors="coerce", format="mixed")
+            if dayfirst is None
+            else pd.to_datetime(combined, errors="coerce", dayfirst=dayfirst, format="mixed")
+        )
+        if parsed_combined.notna().sum() >= parsed_dt.notna().sum() * 0.9:
+            parsed_dt = parsed_combined
+            logs.append({
+                "step": "combine_date_time",
+                "severity": "info",
+                "affected_rows": int(parsed_dt.notna().sum()),
+                "message": f"Combined date column '{mapping['transaction_datetime']}' with time column '{time_col}' for hourly support.",
+            })
+
     has_time = _detect_time_component(parsed_dt)
     canon["transaction_datetime"] = parsed_dt
 
-    # String cleanup
+    # String cleanup + inconsistency detection
     def _clean_text(s: pd.Series) -> pd.Series:
         out = s.astype(str).str.strip().str.replace(r"\s+", " ", regex=True)
         return out.replace({"nan": "", "None": "", "null": "", "NaN": ""})
 
-    canon["product_name"] = _clean_text(work[mapping["product_name"]]).str.title()
+    raw_prod = _clean_text(work[mapping["product_name"]])
+    canon["product_name"] = raw_prod.str.title()
+    prod_variants = (
+        pd.DataFrame({"raw": raw_prod, "norm": canon["product_name"]})
+        .loc[raw_prod != ""]
+        .groupby("norm")["raw"]
+        .nunique()
+    )
+    inconsistent_prod_count = int((prod_variants > 1).sum())
+    if inconsistent_prod_count > 0:
+        logs.append({
+            "step": "normalize_product_names",
+            "severity": "warning",
+            "affected_rows": inconsistent_prod_count,
+            "message": f"Detected and standardized {inconsistent_prod_count} product name(s) with inconsistent casing/spacing.",
+        })
 
     tx_col = mapping.get("transaction_id")
     if tx_col and tx_col in work.columns:
@@ -453,7 +493,22 @@ def clean_sales_dataframe(
 
     cat_col = mapping.get("category")
     if cat_col and cat_col in work.columns:
-        cats = _clean_text(work[cat_col]).str.title()
+        raw_cats = _clean_text(work[cat_col])
+        cats = raw_cats.str.title()
+        cat_variants = (
+            pd.DataFrame({"raw": raw_cats, "norm": cats})
+            .loc[raw_cats != ""]
+            .groupby("norm")["raw"]
+            .nunique()
+        )
+        inconsistent_cat_count = int((cat_variants > 1).sum())
+        if inconsistent_cat_count > 0:
+            logs.append({
+                "step": "normalize_categories",
+                "severity": "warning",
+                "affected_rows": inconsistent_cat_count,
+                "message": f"Standardized {inconsistent_cat_count} category name(s) with inconsistent casing/spacing.",
+            })
         missing_cats = int((cats == "").sum())
         canon["category"] = cats.replace({"": "Uncategorized"})
         if missing_cats > 0:
@@ -466,6 +521,17 @@ def clean_sales_dataframe(
     else:
         canon["category"] = "Uncategorized"
         warnings.append("No category column mapped; all products assigned to 'Uncategorized' until categorized.")
+
+    # Identify unmapped / unnecessary columns (preserved in raw file, excluded from sales table)
+    mapped_cols = {v for v in mapping.values() if v}
+    unmapped_cols = [str(c) for c in df.columns if str(c) not in mapped_cols]
+    if unmapped_cols:
+        logs.append({
+            "step": "unmapped_columns",
+            "severity": "info",
+            "affected_rows": len(unmapped_cols),
+            "message": f"Ignored {len(unmapped_cols)} unmapped column(s) during sales import (preserved in raw file): {', '.join(unmapped_cols[:10])}.",
+        })
 
     store_col = mapping.get("store_id")
     if store_col and store_col in work.columns:

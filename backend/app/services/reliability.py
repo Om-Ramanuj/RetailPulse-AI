@@ -11,10 +11,10 @@ from app.models.entities import RetailerSettings
 from app.services.analytics import load_sales_df
 
 
-def run_reliability_checks(db: Session) -> Dict[str, Any]:
+def run_reliability_checks(db: Session, tenant_id: int = 1) -> Dict[str, Any]:
     """Audit approved sales data for reliability risks before/alongside forecasting."""
-    df = load_sales_df(db, include_returns=True)
-    settings_row = db.query(RetailerSettings).filter(RetailerSettings.id == 1).first()
+    df = load_sales_df(db, include_returns=True, tenant_id=tenant_id)
+    settings_row = db.query(RetailerSettings).filter(RetailerSettings.tenant_id == tenant_id).first()
     has_stock = bool(settings_row and settings_row.has_stock_data)
 
     if df.empty:

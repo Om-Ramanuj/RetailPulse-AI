@@ -2,10 +2,14 @@ services:
   - type: web
     name: retailpulse-api
     runtime: python
+    plan: free
     rootDir: backend
     buildCommand: pip install -r requirements.txt
-    startCommand: alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    startCommand: alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1
+    healthCheckPath: /health
     envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.8"
       - key: APP_ENV
         value: production
       - key: DATABASE_URL
@@ -15,4 +19,8 @@ services:
       - key: CORS_ORIGINS
         sync: false
       - key: MAX_UPLOAD_SIZE_MB
-        value: "50"
+        value: "25"
+      - key: OMP_NUM_THREADS
+        value: "1"
+      - key: OPENBLAS_NUM_THREADS
+        value: "1"

@@ -69,15 +69,22 @@ export async function downloadCsv(path: string, filename: string): Promise<void>
   URL.revokeObjectURL(url);
 }
 
-export function formatCurrency(value: number, currency = 'GBP'): string {
+export function formatCurrency(value: number, currency = 'UNKNOWN'): string {
+  const code = (currency || '').trim().toUpperCase();
+  if (!code || code === 'UNKNOWN' || code === 'UNSET') {
+    return value.toLocaleString(undefined, {
+      minimumFractionDigits: 0,
+      maximumFractionDigits: value >= 1000 ? 0 : 2,
+    });
+  }
   try {
     return new Intl.NumberFormat(undefined, {
       style: 'currency',
-      currency,
+      currency: code,
       maximumFractionDigits: value >= 1000 ? 0 : 2,
     }).format(value);
   } catch {
-    return `${currency} ${value.toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
+    return `${code} ${value.toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
   }
 }
 

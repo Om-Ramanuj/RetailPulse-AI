@@ -11,9 +11,9 @@ from app.services.analytics import load_sales_df
 DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 
 
-def compute_workload_guidance(db: Session) -> Dict[str, Any]:
-    df = load_sales_df(db, include_returns=False)
-    settings_row = db.query(RetailerSettings).filter(RetailerSettings.id == 1).first()
+def compute_workload_guidance(db: Session, tenant_id: int = 1) -> Dict[str, Any]:
+    df = load_sales_df(db, include_returns=False, tenant_id=tenant_id)
+    settings_row = db.query(RetailerSettings).filter(RetailerSettings.tenant_id == tenant_id).first()
     has_footfall = bool(settings_row and settings_row.has_footfall_data)
 
     if df.empty:
@@ -109,7 +109,11 @@ def compute_workload_guidance(db: Session) -> Dict[str, Any]:
     # Upcoming predicted peak days from stored daily forecasts
     upcoming_f = (
         db.query(ForecastResult)
-        .filter(ForecastResult.horizon == "daily", ForecastResult.scope_type == "aggregate")
+        .filter(
+            ForecastResult.tenant_id == tenant_id,
+            ForecastResult.horizon == "daily",
+            ForecastResult.scope_type == "aggregate",
+        )
         .order_by(ForecastResult.target_date.asc())
         .limit(14)
         .all()
@@ -128,7 +132,7 @@ def compute_workload_guidance(db: Session) -> Dict[str, Any]:
             "reliability_status": f.reliability_status,
         })
 
-    shifts = db.query(EmployeeShift).all()
+    shifts = db.query(EmployeeShift).filter(EmployeeShift.tenant_id == tenant_id).all()
     notes = [
         (
             "Without visitor-counter data, transaction counts are shown as a traffic proxy — NOT actual customer footfall."

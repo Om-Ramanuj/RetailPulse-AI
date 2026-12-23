@@ -2,6 +2,9 @@ export type UserRole = 'OWNER' | 'MANAGER' | 'FINANCE';
 
 export interface User {
   id: number;
+  tenant_id: number;
+  tenant_name?: string;
+  default_branch_id?: number | null;
   email: string;
   full_name: string;
   role: UserRole;
@@ -18,6 +21,8 @@ export interface AuthResponse {
 
 export interface UploadedFileSummary {
   id: number;
+  tenant_id?: number;
+  branch_id?: number | null;
   original_filename: string;
   file_type: string;
   upload_type: string;
@@ -26,6 +31,9 @@ export interface UploadedFileSummary {
   row_count: number;
   status: string;
   is_demo: boolean;
+  detected_currency?: string | null;
+  currency_code?: string | null;
+  currency_confirmed?: boolean;
   created_at: string;
   notes: string;
 }
@@ -90,13 +98,15 @@ export interface DatasetVersion {
 export interface OverviewResponse {
   has_data: boolean;
   currency: string;
+  currency_confirmed?: boolean;
+  currency_warning?: string | null;
   kpis: {
     total_revenue: number;
     total_units: number;
     total_transactions: number;
     active_skus: number;
     active_categories: number;
-    avg_order_value: number;
+    avg_order_value: number | null;
     return_units: number;
   };
   date_range: {
@@ -109,7 +119,16 @@ export interface OverviewResponse {
   has_timestamps: boolean;
   is_demo_included: boolean;
   daily_trend: { date: string; revenue: number; units: number; transactions: number }[];
+  weekly_trend?: { period: string; revenue: number; units: number }[];
+  monthly_trend?: { period: string; revenue: number; units: number }[];
   top_products: { sku_id: string; product_name: string; category: string; revenue: number; units: number }[];
+  top_products_by_qty?: { sku_id: string; product_name: string; category: string; units: number; revenue: number }[];
+  slow_moving_products?: { sku_id: string; product_name: string; category: string; units: number; revenue: number; active_days: number }[];
+  rising_products?: { sku_id: string; product_name: string; category: string; change_pct: number; units: number }[];
+  declining_products?: { sku_id: string; product_name: string; category: string; change_pct: number; units: number }[];
+  peak_shopping_days?: { day: string; units: number; revenue: number }[];
+  peak_shopping_hours?: { hour: number; label: string; units: number }[];
+  retailer_insights?: string[];
   category_share: { category: string; revenue: number; units: number; share_pct: number }[];
   warnings: string[];
 }
@@ -168,12 +187,29 @@ export interface ModelInfo {
 }
 
 export interface StoreSettings {
+  tenant_id?: number;
   business_name: string;
   country: string;
   region: string;
+  city: string;
   currency: string;
+  currency_confirmed: boolean;
+  currency_warning?: string | null;
   timezone_name: string;
+  retail_category: string;
   has_stock_data: boolean;
   has_footfall_data: boolean;
   updated_at?: string | null;
+}
+
+export interface Branch {
+  id: number;
+  tenant_id: number;
+  branch_code: string;
+  name: string;
+  country: string;
+  state_region: string;
+  city: string;
+  timezone_name: string;
+  is_active: boolean;
 }

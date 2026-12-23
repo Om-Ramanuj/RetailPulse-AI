@@ -59,5 +59,7 @@ describe('Formatting utilities', () => {
     expect(formatNumber(1234.5, 1)).toContain('1,234.5');
     expect(formatBytes(2048)).toBe('2.0 KB');
     expect(formatCurrency(500, 'GBP')).toContain('500');
+    expect(formatCurrency(500, 'INR')).toContain('500');
+    expect(formatCurrency(500, 'UNKNOWN')).toBe('500');
   });
 });

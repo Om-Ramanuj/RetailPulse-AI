@@ -27,20 +27,20 @@ class ShiftCreateRequest(BaseModel):
 
 @router.get("/workload")
 def get_workload(
-    _user: User = Depends(require_roles([ROLE_OWNER, ROLE_MANAGER])),
+    user: User = Depends(require_roles([ROLE_OWNER, ROLE_MANAGER])),
     db: Session = Depends(get_db),
 ):
-    return compute_workload_guidance(db)
+    return compute_workload_guidance(db, tenant_id=user.tenant_id)
 
 
 @router.get("/shifts")
 def list_shifts(
     start_date: Optional[date] = None,
     end_date: Optional[date] = None,
-    _user: User = Depends(require_roles([ROLE_OWNER, ROLE_MANAGER])),
+    user: User = Depends(require_roles([ROLE_OWNER, ROLE_MANAGER])),
     db: Session = Depends(get_db),
 ):
-    q = db.query(EmployeeShift)
+    q = db.query(EmployeeShift).filter(EmployeeShift.tenant_id == user.tenant_id)
     if start_date:
         q = q.filter(EmployeeShift.shift_date >= start_date)
     if end_date:
@@ -70,6 +70,7 @@ def create_shift(
     if payload.end_hour <= payload.start_hour:
         raise HTTPException(status_code=400, detail="end_hour must be greater than start_hour.")
     s = EmployeeShift(
+        tenant_id=user.tenant_id,
         employee_name=payload.employee_name.strip(),
         role_title=payload.role_title.strip(),
         shift_date=payload.shift_date,
@@ -92,7 +93,11 @@ def delete_shift(
     user: User = Depends(require_roles([ROLE_OWNER, ROLE_MANAGER])),
     db: Session = Depends(get_db),
 ):
-    s = db.query(EmployeeShift).filter(EmployeeShift.id == shift_id).first()
+    s = (
+        db.query(EmployeeShift)
+        .filter(EmployeeShift.id == shift_id, EmployeeShift.tenant_id == user.tenant_id)
+        .first()
+    )
     if not s:
         raise HTTPException(status_code=404, detail="Shift entry not found.")
     db.delete(s)

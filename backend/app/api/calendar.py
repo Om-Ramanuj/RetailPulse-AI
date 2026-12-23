@@ -9,8 +9,9 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.deps import ROLE_OWNER, get_current_user, log_audit, require_roles
-from app.models.entities import CalendarEvent, Promotion, User
+from app.models.entities import CalendarEvent, Promotion, RetailerSettings, User
 from app.services.calendar_service import compute_calendar_month, compute_calendar_patterns
+from app.services.public_calendar import analyze_festival_product_impact, get_public_calendar_for_location
 
 router = APIRouter(prefix="/calendar", tags=["Calendar Intelligence"])
 
@@ -37,28 +38,59 @@ class PromotionCreateRequest(BaseModel):
 
 @router.get("/patterns")
 def get_patterns(
-    _user: User = Depends(get_current_user),
+    user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    return compute_calendar_patterns(db)
+    return compute_calendar_patterns(db, tenant_id=user.tenant_id)
 
 
 @router.get("/month")
 def get_month(
     year: int = Query(ge=2000, le=2040),
     month: int = Query(ge=1, le=12),
-    _user: User = Depends(get_current_user),
+    user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    return compute_calendar_month(db, year, month)
+    return compute_calendar_month(db, year, month, tenant_id=user.tenant_id)
+
+
+@router.get("/public-events")
+def get_public_events(
+    year: Optional[int] = Query(default=None, ge=2000, le=2040),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    rs = db.query(RetailerSettings).filter(RetailerSettings.tenant_id == user.tenant_id).first()
+    years = [year] if year else None
+    return get_public_calendar_for_location(
+        db,
+        country=rs.country if rs else "",
+        region=rs.region if rs else "",
+        city=rs.city if rs else "",
+        timezone_name=rs.timezone_name if rs else "UTC",
+        years=years,
+    )
+
+
+@router.get("/festival-impact")
+def get_festival_impact(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return analyze_festival_product_impact(db, tenant_id=user.tenant_id)
 
 
 @router.get("/events")
 def list_events(
-    _user: User = Depends(get_current_user),
+    user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    rows = db.query(CalendarEvent).order_by(CalendarEvent.event_date.desc()).all()
+    rows = (
+        db.query(CalendarEvent)
+        .filter(CalendarEvent.tenant_id == user.tenant_id)
+        .order_by(CalendarEvent.event_date.desc())
+        .all()
+    )
     return [
         {
             "id": e.id,
@@ -81,6 +113,7 @@ def create_event(
     db: Session = Depends(get_db),
 ):
     ev = CalendarEvent(
+        tenant_id=owner.tenant_id,
         event_date=payload.event_date,
         end_date=payload.end_date,
         title=payload.title.strip(),
@@ -112,7 +145,11 @@ def delete_event(
     owner: User = Depends(require_roles([ROLE_OWNER])),
     db: Session = Depends(get_db),
 ):
-    ev = db.query(CalendarEvent).filter(CalendarEvent.id == event_id).first()
+    ev = (
+        db.query(CalendarEvent)
+        .filter(CalendarEvent.id == event_id, CalendarEvent.tenant_id == owner.tenant_id)
+        .first()
+    )
     if not ev:
         raise HTTPException(status_code=404, detail="Event not found.")
     db.delete(ev)
@@ -123,10 +160,15 @@ def delete_event(
 
 @router.get("/promotions")
 def list_promotions(
-    _user: User = Depends(get_current_user),
+    user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    rows = db.query(Promotion).order_by(Promotion.start_date.desc()).all()
+    rows = (
+        db.query(Promotion)
+        .filter(Promotion.tenant_id == user.tenant_id)
+        .order_by(Promotion.start_date.desc())
+        .all()
+    )
     return [
         {
             "id": p.id,
@@ -151,6 +193,7 @@ def create_promotion(
     if payload.end_date < payload.start_date:
         raise HTTPException(status_code=400, detail="end_date cannot precede start_date.")
     p = Promotion(
+        tenant_id=owner.tenant_id,
         name=payload.name.strip(),
         start_date=payload.start_date,
         end_date=payload.end_date,
