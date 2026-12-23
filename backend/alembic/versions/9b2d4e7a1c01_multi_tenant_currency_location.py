@@ -33,12 +33,12 @@ def upgrade() -> None:
         sa.Column("state_region", sa.String(length=120), nullable=False, server_default=""),
         sa.Column("city", sa.String(length=120), nullable=False, server_default=""),
         sa.Column("currency", sa.String(length=10), nullable=False, server_default="UNKNOWN"),
-        sa.Column("currency_confirmed", sa.Boolean(), nullable=False, server_default=sa.text("0")),
+        sa.Column("currency_confirmed", sa.Boolean(), nullable=False, server_default=sa.false()),
         sa.Column("timezone_name", sa.String(length=64), nullable=False, server_default="UTC"),
         sa.Column("retail_category", sa.String(length=64), nullable=False, server_default="general"),
-        sa.Column("has_stock_data", sa.Boolean(), nullable=False, server_default=sa.text("0")),
-        sa.Column("has_footfall_data", sa.Boolean(), nullable=False, server_default=sa.text("0")),
-        sa.Column("is_active", sa.Boolean(), nullable=False, server_default=sa.text("1")),
+        sa.Column("has_stock_data", sa.Boolean(), nullable=False, server_default=sa.false()),
+        sa.Column("has_footfall_data", sa.Boolean(), nullable=False, server_default=sa.false()),
+        sa.Column("is_active", sa.Boolean(), nullable=False, server_default=sa.true()),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=True),
         sa.PrimaryKeyConstraint("id"),
@@ -56,7 +56,7 @@ def upgrade() -> None:
         sa.Column("state_region", sa.String(length=120), nullable=False, server_default=""),
         sa.Column("city", sa.String(length=120), nullable=False, server_default=""),
         sa.Column("timezone_name", sa.String(length=64), nullable=False, server_default=""),
-        sa.Column("is_active", sa.Boolean(), nullable=False, server_default=sa.text("1")),
+        sa.Column("is_active", sa.Boolean(), nullable=False, server_default=sa.true()),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=True),
         sa.ForeignKeyConstraint(["tenant_id"], ["tenants.id"]),
         sa.PrimaryKeyConstraint("id"),
@@ -100,7 +100,7 @@ def upgrade() -> None:
         sa.Column("event_type", sa.String(length=32), nullable=False, server_default="public_holiday"),
         sa.Column("source_name", sa.String(length=120), nullable=False, server_default=""),
         sa.Column("source_updated_at", sa.DateTime(timezone=True), nullable=True),
-        sa.Column("is_variable_date", sa.Boolean(), nullable=False, server_default=sa.text("0")),
+        sa.Column("is_variable_date", sa.Boolean(), nullable=False, server_default=sa.false()),
         sa.Column("notes", sa.Text(), nullable=False, server_default=""),
         sa.PrimaryKeyConstraint("id"),
     )
@@ -114,15 +114,18 @@ def upgrade() -> None:
     op.execute(
         sa.text(
             "INSERT INTO tenants (id, name, slug, country, state_region, city, currency, currency_confirmed, timezone_name, retail_category, is_active) "
-            "VALUES (1, 'Default Retail Store', 'default-retail-store', '', '', '', 'UNKNOWN', 0, 'UTC', 'general', 1)"
+            "VALUES (1, 'Default Retail Store', 'default-retail-store', '', '', '', 'UNKNOWN', FALSE, 'UTC', 'general', TRUE)"
         )
     )
     op.execute(
         sa.text(
             "INSERT INTO branches (id, tenant_id, branch_code, name, is_active) "
-            "VALUES (1, 1, 'MAIN', 'Main Branch', 1)"
+            "VALUES (1, 1, 'MAIN', 'Main Branch', TRUE)"
         )
     )
+    if not is_sqlite:
+        op.execute(sa.text("SELECT setval(pg_get_serial_sequence('tenants', 'id'), COALESCE((SELECT MAX(id) FROM tenants), 1))"))
+        op.execute(sa.text("SELECT setval(pg_get_serial_sequence('branches', 'id'), COALESCE((SELECT MAX(id) FROM branches), 1))"))
 
     # 3. Add tenant_id / branch_id / currency / location columns to existing tables
     op.add_column("users", sa.Column("tenant_id", sa.Integer(), nullable=False, server_default="1"))
@@ -132,7 +135,7 @@ def upgrade() -> None:
 
     op.add_column("retailer_settings", sa.Column("tenant_id", sa.Integer(), nullable=False, server_default="1"))
     op.add_column("retailer_settings", sa.Column("city", sa.String(length=120), nullable=False, server_default=""))
-    op.add_column("retailer_settings", sa.Column("currency_confirmed", sa.Boolean(), nullable=False, server_default=sa.text("0")))
+    op.add_column("retailer_settings", sa.Column("currency_confirmed", sa.Boolean(), nullable=False, server_default=sa.false()))
     op.add_column("retailer_settings", sa.Column("retail_category", sa.String(length=64), nullable=False, server_default="general"))
     op.create_index("ix_retailer_settings_tenant_id", "retailer_settings", ["tenant_id"], unique=True)
 
@@ -151,7 +154,7 @@ def upgrade() -> None:
     op.add_column("uploaded_files", sa.Column("branch_id", sa.Integer(), nullable=True))
     op.add_column("uploaded_files", sa.Column("detected_currency", sa.String(length=10), nullable=True))
     op.add_column("uploaded_files", sa.Column("currency_code", sa.String(length=10), nullable=True))
-    op.add_column("uploaded_files", sa.Column("currency_confirmed", sa.Boolean(), nullable=False, server_default=sa.text("0")))
+    op.add_column("uploaded_files", sa.Column("currency_confirmed", sa.Boolean(), nullable=False, server_default=sa.false()))
     op.create_index("ix_uploaded_files_tenant_id", "uploaded_files", ["tenant_id"], unique=False)
     op.create_index("ix_uploaded_files_branch_id", "uploaded_files", ["branch_id"], unique=False)
 
@@ -159,7 +162,7 @@ def upgrade() -> None:
         batch_op.add_column(sa.Column("tenant_id", sa.Integer(), nullable=False, server_default="1"))
         batch_op.add_column(sa.Column("branch_id", sa.Integer(), nullable=True))
         batch_op.add_column(sa.Column("currency_code", sa.String(length=10), nullable=True))
-        batch_op.add_column(sa.Column("currency_confirmed", sa.Boolean(), nullable=False, server_default=sa.text("0")))
+        batch_op.add_column(sa.Column("currency_confirmed", sa.Boolean(), nullable=False, server_default=sa.false()))
         batch_op.create_index("ix_dataset_versions_tenant_id", ["tenant_id"], unique=False)
         batch_op.create_index("ix_dataset_versions_branch_id", ["branch_id"], unique=False)
         batch_op.create_unique_constraint("uq_dataset_tenant_version", ["tenant_id", "version_number"])

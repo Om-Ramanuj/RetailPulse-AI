@@ -26,6 +26,15 @@ class Settings(BaseSettings):
 
     DATABASE_URL: str = "sqlite:///./retailpulse.db"
 
+    @property
+    def effective_database_url(self) -> str:
+        url = self.DATABASE_URL.strip()
+        if url.startswith("postgres://"):
+            url = "postgresql+psycopg2://" + url[len("postgres://") :]
+        elif url.startswith("postgresql://"):
+            url = "postgresql+psycopg2://" + url[len("postgresql://") :]
+        return url
+
     UPLOAD_DIR: str = "./storage/uploads"
     BACKUP_DIR: str = "./storage/backups"
     MAX_UPLOAD_SIZE_MB: int = 50
